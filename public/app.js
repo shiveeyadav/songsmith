@@ -77,6 +77,23 @@ async function comments(s) {
   box.querySelectorAll('[data-c]').forEach(b => b.onclick = async () => { await api('comments/' + b.dataset.c, { method: 'DELETE' }); comments(s); });
 }
 
+function drawStems(s) {
+  const box = $('#stemsBox'); if (!box || !s.stems) return; const st = s.stems;
+  if (st.status === 'making') { box.innerHTML = `<div class="stems"><b>🎛️ Splitting stems…</b><div class="prog"><i></i></div></div>`; clearTimeout(pollT); pollT = setTimeout(async () => { if (location.pathname !== '/song/' + s.id) return; try { const j = await api('songs/' + s.id); s.stems = j.song.stems; drawStems(s); } catch (_) {} }, 5000); return; }
+  if (st.status === 'failed') { box.innerHTML = `<div class="stems"><b>Couldn't split stems.</b> <small>${esc(st.error || '')}</small></div>`; return; }
+  const names = { vocals: '🎤 Vocals', drums: '🥁 Drums', bass: '🎸 Bass', other: '🎹 Other' };
+  box.innerHTML = `<div class="stems"><b>🎛️ Stems</b><div class="stemlist">${Object.entries(st.files || {}).map(([k, u]) => `<div class="stem"><span>${names[k] || k}</span><audio controls preload="none" src="${u}"></audio><a class="btn small" href="${u}?download" download>⬇</a></div>`).join('')}</div></div>`;
+}
+// browser recording -> WAV (so the music model can read it)
+function toWav(buf) {
+  const ch = buf.getChannelData(0), rate = buf.sampleRate, n = ch.length, out = new DataView(new ArrayBuffer(44 + n * 2));
+  const w = (o, t) => [...t].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); out.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+  out.setUint32(24, rate, true); out.setUint32(28, rate * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true); w(36, 'data'); out.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, ch[i])) * 0x7fff, true);
+  return new Blob([out], { type: 'audio/wav' });
+}
+
 // ---------- pages ----------
 async function explore(sort = 'new', q = '') {
   $('#view').innerHTML = `<section class="hero"><h1>Every song starts<br>as a sentence.</h1><p class="lead">Describe a feeling, a story or a joke. Songsmith writes the lyrics, picks the sound and sings it back to you in two versions.</p>
@@ -102,8 +119,13 @@ function create(mode) {
   const v = pre || {};
   $('#view').innerHTML = `<h1>Create</h1><p class="lead">${me.left} of ${me.daily} songs left today · each create makes two versions.</p>
     <div class="create"><div class="card">
-      <div class="seg"><button data-m="simple" class="${mode === 'simple' ? 'on' : ''}">Simple</button><button data-m="custom" class="${mode === 'custom' ? 'on' : ''}">Custom</button></div>
-      ${mode === 'simple' ? `
+      <div class="seg"><button data-m="simple" class="${mode === 'simple' ? 'on' : ''}">Simple</button><button data-m="custom" class="${mode === 'custom' ? 'on' : ''}">Custom</button><button data-m="audio" class="${mode === 'audio' ? 'on' : ''}">🎙️ Audio</button></div>
+      ${mode === 'audio' ? `
+        <label>Your audio <small>upload an MP3/WAV, or hum or sing a tune (up to 12 MB)</small></label>
+        <div class="row"><label class="btn small filebtn">📁 Upload file<input id="afile" type="file" accept="audio/mpeg,audio/wav,.mp3,.wav" hidden></label><button class="btn small" id="arec" type="button">🎙️ Record</button><span id="astat" class="left"></span></div>
+        <audio id="aprev" controls hidden style="width:100%;margin-top:8px"></audio>
+        <label for="aorig">What's in it now? <small>e.g. humming, acoustic guitar, my band demo</small></label><input id="aorig" type="text" maxlength="200" placeholder="humming, vocals">
+        <label for="lyrics">New lyrics <small>optional: leave empty to keep it instrumental</small></label><textarea id="lyrics" rows="5" maxlength="3000"></textarea>` : mode === 'simple' ? `
         <label for="idea">Song description <small>what it's about, the vibe, who it's for</small></label>
         <textarea id="idea" rows="4" maxlength="500" placeholder="${esc(IDEAS[Math.floor(Math.random() * IDEAS.length)])}">${esc(v.idea || '')}</textarea>
         <div class="chips">${IDEAS.slice(0, 4).map(i => `<button type="button" data-idea="${esc(i)}">${esc(i.slice(0, 32))}…</button>`).join('')}</div>` : `
@@ -146,7 +168,34 @@ function create(mode) {
     try { const j = await api('lyrics', { body: { idea, style: $('#style').value } }); $('#lyrics').value = j.lyrics; if (!$('#title').value) $('#title').value = j.title; if (!$('#style').value) $('#style').value = j.style; if (j.note) toast(j.note); }
     catch (e) { toast(e.message); } finally { $('#write').disabled = false; $('#write').textContent = '✍️ Write lyrics'; }
   };
+  let audioBlob = null;
+  if (mode === 'audio') {
+    $('.adv').hidden = true; $('#inst').closest('label').hidden = true;
+    const setBlob = (bl, label) => { audioBlob = bl; $('#aprev').src = URL.createObjectURL(bl); $('#aprev').hidden = false; $('#astat').textContent = label; };
+    $('#afile').onchange = e => { const f = e.target.files[0]; if (!f) return; if (f.size > 12e6) return toast('Max 12 MB.'); setBlob(f, f.name); };
+    let rec = null, chunks = [];
+    $('#arec').onclick = async () => {
+      if (rec) { rec.stop(); return; }
+      try { const stream = await navigator.mediaDevices.getUserMedia({ audio: true }); rec = new MediaRecorder(stream); chunks = [];
+        rec.ondataavailable = e => chunks.push(e.data);
+        rec.onstop = async () => { stream.getTracks().forEach(t => t.stop()); $('#arec').textContent = '🎙️ Record'; rec = null;
+          try { const ab = await new Blob(chunks).arrayBuffer(); const ctx = new AudioContext(); const buf = await ctx.decodeAudioData(ab); setBlob(toWav(buf), `Recording · ${Math.round(buf.duration)}s`); } catch (e) { toast('Could not read the recording.'); } };
+        rec.start(); $('#arec').textContent = '⏹ Stop'; $('#astat').textContent = 'Recording… hum or sing';
+      } catch (e) { toast('Allow the microphone to record.'); }
+    };
+  }
   $('#make').onclick = async () => {
+    if (mode === 'audio') {
+      if (!audioBlob) return toast('Upload or record your audio first.'); if (!$('#style').value.trim()) return toast('Describe the new style.');
+      $('#make').disabled = true; $('#mk').textContent = 'Uploading…';
+      try {
+        const r = await fetch('/api/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': audioBlob.type && /wav/.test(audioBlob.type) ? 'audio/wav' : /wav$/i.test(audioBlob.name || '') ? 'audio/wav' : 'audio/mpeg' }, body: audioBlob });
+        const up = await r.json(); if (!r.ok) throw new Error(up.error || 'Upload failed');
+        const j = await api('songs/from-audio', { body: { upload: up.upload, style: $('#style').value, originalStyle: $('#aorig').value, lyrics: $('#lyrics').value, public: $('#pub').checked } });
+        me.left = j.left; toast('Turning your audio into a song… about 1–2 min.'); go('/song/' + j.songs[0].id);
+      } catch (e) { toast(e.message); $('#make').disabled = false; $('#mk').textContent = ''; }
+      return;
+    }
     const b = { mode, style: $('#style').value, instrumental: $('#inst').checked, public: $('#pub').checked, vocal: $('#vocal .on').dataset.v, exclude: $('#exclude').value, versions: +$('#vers .on').dataset.n };
     if (mode === 'simple') b.idea = $('#idea').value || $('#idea').placeholder; else { b.title = $('#title').value; b.lyrics = $('#lyrics').value; }
     $('#make').disabled = true; $('#mk').textContent = 'Sending…';
@@ -189,11 +238,11 @@ async function songPage(id) {
   const lines = s.instrumental ? [] : String(s.lyrics || '').split('\n');
   const lyr = s.instrumental ? '<p class="tips">Instrumental — no lyrics.</p>' : `<div class="lyrics" id="lyr">${lines.map((l, i) => /^\s*\[.*\]\s*$/.test(l) ? `<div class="tag">${esc(l)}</div>` : l.trim() ? `<div class="ln" data-i="${i}">${esc(l)}</div>` : '<div class="gap"></div>').join('')}</div>`;
   $('#view').innerHTML = `<div class="songpage"><div><div class="cover big">${cover(s, true)}${statusLayer(s)}</div></div>
-    <div><h1>${esc(s.title)}${s.take ? ` <small class="takeb">v${s.take}</small>` : ''}</h1><div class="by">by <a href="/u/${esc(s.owner)}" data-nav>@${esc(s.owner)}</a>${s.coverOf ? ` · cover of <a href="/song/${s.coverOf}" data-nav>${esc(s.coverOfTitle || 'a song')}</a>` : ''} · ${ago(s.created)}${s.status === 'ready' ? ` · ▶ ${s.plays} plays` : ''}</div>
+    <div><h1>${esc(s.title)}${s.take ? ` <small class="takeb">v${s.take}</small>` : ''}</h1><div class="by">by <a href="/u/${esc(s.owner)}" data-nav>@${esc(s.owner)}</a>${s.coverOf ? ` · cover of <a href="/song/${s.coverOf}" data-nav>${esc(s.coverOfTitle || 'a song')}</a>` : ''}${s.editOf ? ` · ${s.editType === 'extend' ? 'extended from' : 'edited from'} <a href="/song/${s.editOf}" data-nav>${esc(s.editOfTitle || 'a song')}</a>` : ''}${s.fromUpload ? ' · made from uploaded audio' : ''} · ${ago(s.created)}${s.status === 'ready' ? ` · ▶ ${s.plays} plays` : ''}</div>
       ${s.style ? `<div class="stylechip">${esc(s.style)}</div>` : ''}
-      <div class="row actions">${s.status === 'ready' ? `<button class="btn go" id="sp">▶ Play</button><button class="btn" id="lk">${s.liked ? '♥' : '♡'} ${s.likes}</button><button class="btn" id="rmx" title="Make two new takes with the same lyrics and style">🔁 Remix</button><button class="btn" id="cov" title="Same lyrics in a new style">🎨 Cover</button><button class="btn" id="mkpz" title="Save this song's sound to reuse">👤 Persona</button><button class="btn" id="apl">＋ Playlist</button><button class="btn" id="sh">Share</button><a class="btn" href="/audio/${s.id}.mp3?download" download>Download</a>` : ''}
-        <button class="btn small" id="reuse">Reuse prompt</button>${s.mine ? `<button class="btn small" id="pubt">${s.public ? '🌍 Public' : '🔒 Private'}</button><button class="btn small" id="ren">Rename</button><button class="btn small" id="del">Delete</button>` : ''}</div>${lyr}<div id="cmts" class="cmts"></div></div></div>`;
-  if (s.status === 'ready') comments(s);
+      <div class="row actions">${s.status === 'ready' ? `<button class="btn go" id="sp">▶ Play</button><button class="btn" id="lk">${s.liked ? '♥' : '♡'} ${s.likes}</button><button class="btn" id="rmx" title="Make two new takes with the same lyrics and style">🔁 Remix</button><button class="btn" id="cov" title="Same lyrics in a new style">🎨 Cover</button><button class="btn" id="mkpz" title="Save this song's sound to reuse">👤 Persona</button><button class="btn" id="ext" title="Make the song longer">⏩ Extend</button><button class="btn" id="rep" title="Rewrite one part of the song">✂️ Replace part</button><button class="btn" id="stm" title="Split into vocals, drums, bass and other">🎛️ Stems</button><button class="btn" id="apl">＋ Playlist</button><button class="btn" id="sh">Share</button><a class="btn" href="/audio/${s.id}.mp3?download" download>Download</a>` : ''}
+        <button class="btn small" id="reuse">Reuse prompt</button>${s.mine ? `<button class="btn small" id="pubt">${s.public ? '🌍 Public' : '🔒 Private'}</button><button class="btn small" id="ren">Rename</button><button class="btn small" id="del">Delete</button>` : ''}</div><div id="stemsBox"></div>${lyr}<div id="cmts" class="cmts"></div></div></div>`;
+  if (s.status === 'ready') { comments(s); drawStems(s); }
   $('#reuse').onclick = () => { sessionStorage.setItem('ss_prefill', JSON.stringify(s.lyrics && !s.instrumental ? { title: s.title, lyrics: s.lyrics, style: s.style } : { idea: s.idea || s.title, style: s.style })); go('/create'); };
   if (s.status === 'ready') {
     $('#sp').onclick = () => play(s, [s]);
@@ -205,6 +254,26 @@ async function songPage(id) {
       m.querySelectorAll('[data-cc]').forEach(b => b.onclick = () => { const i = $('#cvs'); i.value = (i.value ? i.value.replace(/,\s*$/, '') + ', ' : '') + b.dataset.cc; });
       $('#cvGo').onclick = async () => { const st = $('#cvs').value.trim(); if (!st) return toast('Pick a new style.'); try { const j = await api('songs', { body: { remixOf: s.id, coverStyle: st, public: true } }); me.left = j.left; m.hidden = true; toast('Your cover is on its way!'); go('/library'); } catch (e) { toast(e.message); } };
     };
+    const edit = async (kind, body) => { try { const j = await api(`songs/${s.id}/${kind}`, { body }); me.left = j.left; $('#sheet').hidden = true; toast(kind === 'extend' ? 'Extending your song… about 1–2 min.' : 'Rewriting that part… about 1–2 min.'); go('/song/' + j.songs[0].id); } catch (e) { toast(e.message); } };
+    $('#ext').onclick = () => { if (!me) return login(location.pathname);
+      const m = sheet(`<h3>Extend “${esc(s.title)}”</h3><p class="tips">Adds a new part to the end. You get the whole song back, longer.</p>
+        <label>Add <b id="exs">30</b> seconds</label><input id="exr" type="range" min="10" max="90" step="5" value="30" style="width:100%">
+        <label>Lyrics for the new part <small>optional</small></label><textarea id="exl" rows="4" maxlength="1500" placeholder="[Verse 3]\n…" style="width:100%"></textarea>
+        <label>Style <small>optional, keeps the song's style if empty</small></label><input id="exst" type="text" maxlength="250" placeholder="${esc(s.style || '')}" style="width:100%">
+        <div class="row"><button class="btn go" id="exGo">⏩ Extend</button></div>`);
+      $('#exr').oninput = e => { $('#exs').textContent = e.target.value; };
+      $('#exGo').onclick = () => edit('extend', { seconds: +$('#exr').value, lyrics: $('#exl').value, style: $('#exst').value });
+    };
+    $('#rep').onclick = () => { if (!me) return login(location.pathname);
+      const now = current && current.id === s.id ? Math.floor($('#audio').currentTime) : 0, dur = Math.floor((current && current.id === s.id && $('#audio').duration) || s.duration || 120);
+      const m = sheet(`<h3>Replace a part</h3><p class="tips">Pick the seconds to rewrite. Everything else stays the same.</p>
+        <div class="row"><label style="flex:1">From (sec)<input id="rpa" type="number" min="0" max="240" value="${now}" style="width:100%"></label><label style="flex:1">To (sec)<input id="rpb" type="number" min="1" max="240" value="${Math.min(dur, now + 20)}" style="width:100%"></label></div>
+        <label>New lyrics for that part <small>optional</small></label><textarea id="rpl" rows="4" maxlength="1500" style="width:100%"></textarea>
+        <label>Style <small>optional</small></label><input id="rpst" type="text" maxlength="250" placeholder="${esc(s.style || '')}" style="width:100%">
+        <div class="row"><button class="btn go" id="rpGo">✂️ Replace</button></div>`);
+      $('#rpGo').onclick = () => edit('replace', { start: +$('#rpa').value, end: +$('#rpb').value, lyrics: $('#rpl').value, style: $('#rpst').value });
+    };
+    $('#stm').onclick = async () => { if (!me) return login(location.pathname); try { const j = await api(`songs/${s.id}/stems`, { body: {} }); s.stems = j.song.stems; drawStems(s); toast(s.stems.status === 'ready' ? 'Stems are ready below.' : 'Splitting stems… about a minute.'); } catch (e) { toast(e.message); } };
     $('#mkpz').onclick = async () => { if (!me) return login(location.pathname); const n = prompt('Name this persona (its sound and style get saved for new songs)', s.title); if (!n) return; try { await api('personas', { body: { song: s.id, name: n } }); toast('Persona saved. Find it on the Create page.'); } catch (e) { toast(e.message); } };
     $('#sh').onclick = async () => { const u = location.origin + '/song/' + s.id; try { if (navigator.share) await navigator.share({ title: s.title, url: u }); else { await navigator.clipboard.writeText(u); toast('Link copied'); } } catch (_) {} };
   } else if (s.status !== 'failed') { clearTimeout(pollT); pollT = setTimeout(() => location.pathname === '/song/' + id && songPage(id), 4000); }

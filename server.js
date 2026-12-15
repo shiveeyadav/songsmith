@@ -12,7 +12,15 @@ const http = require('http'), crypto = require('crypto'), fs = require('fs'), pa
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const AUDIO_DIR = path.join(DATA_DIR, 'audio'), COVER_DIR = path.join(DATA_DIR, 'covers');
+const AUDIO_DIR = path.join(DATA_DIR, 'audio'), COVER_DIR = path.join(DATA_DIR, 'covers'), UP_DIR = path.join(DATA_DIR, 'uploads'), STEM_DIR = path.join(DATA_DIR, 'stems');
+for (const d of [UP_DIR, STEM_DIR]) fs.mkdirSync(d, { recursive: true });
+const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+const ACE = 'fal-ai/ace-step'; // extend / replace / audio-to-audio
+const audioMime = file => { try { const fd = fs.openSync(file, 'r'), b = Buffer.alloc(4); fs.readSync(fd, b, 0, 4, 0); fs.closeSync(fd); return b.toString() === 'RIFF' ? 'audio/wav' : b.toString() === 'OggS' ? 'audio/ogg' : 'audio/mpeg'; } catch { return 'audio/mpeg'; } };
+async function falCall(model, input) {
+  const r = await fetch('https://fal.run/' + model, { method: 'POST', headers: { Authorization: 'Key ' + FAL_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error((j.detail && JSON.stringify(j.detail).slice(0, 180)) || model + ' error ' + r.status); return j;
+}
 const PUB = path.join(__dirname, 'public');
 fs.mkdirSync(AUDIO_DIR, { recursive: true }); fs.mkdirSync(COVER_DIR, { recursive: true });
 const MM_KEY = process.env.MINIMAX_API_KEY || '';
@@ -105,6 +113,17 @@ async function makeMusic(song, file) {
     }
     throw lastErr;
   }
+  if (song.job) { // Suno-style edits of existing audio, all through fal ACE-Step
+    if (!FAL_KEY) throw new Error('Editing needs the fal key on the server.');
+    const J = song.job, tags = (song.style || 'pop').slice(0, 300), lyr = song.instrumental ? '[inst]' : (song.lyrics || '');
+    let j;
+    if (J.type === 'extend') j = await falCall(ACE + '/audio-outpaint', { audio_url: J.src, extend_before_duration: 0, extend_after_duration: J.seconds, tags, lyrics: J.lyrics || '' });
+    else if (J.type === 'replace') j = await falCall(ACE + '/audio-inpaint', { audio_url: J.src, start_time: J.start, end_time: J.end, tags, lyrics: J.lyrics || lyr, variance: 0.6 });
+    else if (J.type === 'a2a') j = await falCall(ACE + '/audio-to-audio', { audio_url: J.src, edit_mode: J.mode || 'remix', original_tags: J.originalTags || 'song', original_lyrics: J.originalLyrics || '', tags, lyrics: J.mode === 'lyrics' ? lyr : '' });
+    else throw new Error('unknown edit');
+    const url = j.audio && (j.audio.url || j.audio); if (!url) throw new Error('no audio returned');
+    await grab(url, file); return { duration: null, engine: 'fal ACE-Step ' + J.type };
+  }
   if (ENGINE === 'fal') {
     const style = (song.style || 'pop').slice(0, 300).padEnd(10, ' ');
     const input = /ace-step/.test(FAL_MODEL) ? { tags: style, lyrics: song.instrumental ? '[inst]' : song.lyrics, duration: song.length || 150 } : { prompt: style, lyrics_prompt: song.instrumental ? '[Intro]\n[Instrumental]\n[Outro]' : song.lyrics.slice(0, 3000) };
@@ -181,7 +200,7 @@ db.comments = db.comments || []; db.playlists = db.playlists || {};
 const plPub = (pl, me) => ({ id: pl.id, name: pl.name, owner: pl.owner, public: pl.public !== false, mine: !!(me && me.name === pl.owner), created: pl.created, count: pl.songs.length,
   cover: (pl.songs.map(i => db.songs[i]).find(x => x && x.cover) || {}).cover ? '/cover/' + pl.songs.map(i => db.songs[i]).find(x => x && x.cover).cover : null, hue: (db.songs[pl.songs[0]] || {}).hue });
 const pub = (s, me) => ({ id: s.id, title: s.title || 'Writing your song…', style: s.style, lyrics: s.lyrics, instrumental: !!s.instrumental, status: s.status, error: s.status === 'failed' ? s.error : undefined,
-  owner: s.owner, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine, cover: s.cover ? '/cover/' + s.cover : null, comments: db.comments.filter(c => c.song === s.id).length, take: s.take, group: s.group, idea: s.idea, remixOf: s.remixOf, coverOf: s.coverOf, coverOfTitle: s.coverOf && db.songs[s.coverOf] ? db.songs[s.coverOf].title : undefined });
+  owner: s.owner, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine, cover: s.cover ? '/cover/' + s.cover : null, comments: db.comments.filter(c => c.song === s.id).length, take: s.take, group: s.group, idea: s.idea, remixOf: s.remixOf, coverOf: s.coverOf, editOf: s.editOf, editType: s.job && s.job.type, editOfTitle: s.editOf && db.songs[s.editOf] ? db.songs[s.editOf].title : undefined, stems: s.stems ? { status: s.stems.status, files: s.stems.files, error: s.stems.error } : undefined, fromUpload: !!s.fromUpload, coverOfTitle: s.coverOf && db.songs[s.coverOf] ? db.songs[s.coverOf].title : undefined });
 const usedToday = u => (u.day === today() ? u.made : 0);
 const rate = new Map(); // login attempts per IP
 async function body(req) { let n = 0; const chunks = []; for await (const c of req) { n += c.length; if (n > 64e3) throw new Error('too big'); chunks.push(c); } try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; } }
@@ -191,7 +210,8 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   try {
     if (p.startsWith('/api/')) {
-      const me = userOf(req), b = req.method === 'POST' || req.method === 'PATCH' ? await body(req) : {};
+      const me = userOf(req), b = (req.method === 'POST' || req.method === 'PATCH') && p !== '/api/upload' ? await body(req) : {};
+      const base = PUBLIC_URL || `${(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;
       if (p === '/api/health') return send(res, 200, { ok: true, engine: ENGINE, model: ENGINE === 'fal' ? FAL_MODEL : ENGINE === 'minimax' ? MM_MUSIC : null, lyricsAI: !!(MM_KEY || FAL_KEY), covers: !!FAL_KEY, daily: DAILY });
       if (p === '/api/register' || p === '/api/login') {
         const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress, r0 = rate.get(ip) || []; const recent = r0.filter(t => Date.now() - t < 6e5);
@@ -257,6 +277,53 @@ const server = http.createServer(async (req, res) => {
       }
       if (sm && sm[2] === 'like' && req.method === 'POST') { const s = db.songs[sm[1]]; if (!s) return send(res, 404, { error: 'Song not found' }); s.likes = s.likes || []; const i = s.likes.indexOf(me.name); i < 0 ? s.likes.push(me.name) : s.likes.splice(i, 1); save(); return send(res, 200, { song: pub(s, me) }); }
       if (sm && req.method === 'PATCH') { const s = db.songs[sm[1]]; if (!s || s.owner !== me.name) return send(res, 404, { error: 'Song not found' }); if ('title' in b) s.title = clean(b.title, 80) || s.title; if ('public' in b) s.public = !!b.public; save(); return send(res, 200, { song: pub(s, me) }); }
+      if (p === '/api/upload' && req.method === 'POST') { // your own audio or a hum (mp3/wav, up to 12 MB)
+        const ct = req.headers['content-type'] || '', ext = /wav/.test(ct) ? 'wav' : /mpeg|mp3/.test(ct) ? 'mp3' : null; if (!ext) return send(res, 400, { error: 'Upload an MP3 or WAV file.' });
+        const chunks = []; let n = 0; for await (const c of req) { n += c.length; if (n > 12e6) return send(res, 413, { error: 'File is too big (max 12 MB).' }); chunks.push(c); }
+        const buf = Buffer.concat(chunks); if (buf.length < 2000) return send(res, 400, { error: 'That recording is too short.' });
+        const uid = id(10) + '-' + me.name; fs.writeFileSync(path.join(UP_DIR, uid + '.' + ext), buf); (me.uploads = me.uploads || []).push(uid + '.' + ext); save();
+        return send(res, 200, { upload: uid + '.' + ext, url: '/upload/' + uid + '.' + ext });
+      }
+      const em = p.match(/^\/api\/songs\/([\w-]+)\/(extend|replace|stems)$/);
+      if (em && req.method === 'POST') {
+        const o = db.songs[em[1]]; if (!o || o.status !== 'ready' || (o.public === false && o.owner !== me.name)) return send(res, 404, { error: 'Song not found' });
+        if (!FAL_KEY) return send(res, 503, { error: 'Editing needs the fal key on the server.' });
+        if (usedToday(me) + 1 > DAILY) return send(res, 429, { error: `You've used your ${DAILY} songs for today. Come back tomorrow!` });
+        const src = base + '/audio/' + o.id + '.mp3';
+        if (em[2] === 'stems') {
+          if (o.stems && o.stems.status === 'ready') return send(res, 200, { song: pub(o, me) });
+          if (o.stems && o.stems.status === 'making') return send(res, 200, { song: pub(o, me) });
+          if (me.day !== today()) { me.day = today(); me.made = 0; } me.made++;
+          o.stems = { status: 'making', by: me.name, at: Date.now() }; save();
+          (async () => { try {
+            const j = await falCall('fal-ai/demucs', { audio_url: src, model: 'htdemucs', stems: ['vocals', 'drums', 'bass', 'other'], output_format: 'mp3' });
+            const files = {}; for (const k of ['vocals', 'drums', 'bass', 'other']) { const u = j[k] && (j[k].url || j[k]); if (u) { await grab(u, path.join(STEM_DIR, o.id + '-' + k + '.mp3')); files[k] = '/stems/' + o.id + '-' + k + '.mp3'; } }
+            if (!Object.keys(files).length) throw new Error('no stems returned');
+            o.stems = { status: 'ready', files, at: Date.now() };
+          } catch (e) { o.stems = { status: 'failed', error: String(e.message).slice(0, 200) }; const u = db.users[me.name]; if (u && u.made > 0) u.made--; console.error('stems', e.message); } save(); })();
+          return send(res, 200, { song: pub(o, me) });
+        }
+        const style = clean(b.style, 250) || o.style, J = { src };
+        if (em[2] === 'extend') { J.type = 'extend'; J.seconds = Math.max(10, Math.min(90, Math.round(+b.seconds || 30))); J.lyrics = clean(b.lyrics, 1500); }
+        else { J.type = 'replace'; J.start = Math.max(0, +b.start || 0); J.end = Math.min(240, +b.end || 0); J.lyrics = clean(b.lyrics, 1500); if (!(J.end - J.start >= 3)) return send(res, 400, { error: 'Pick a part at least 3 seconds long.' }); }
+        if (me.day !== today()) { me.day = today(); me.made = 0; } me.made++;
+        const ns = { id: id(8), owner: me.name, created: Date.now(), status: 'queued', public: o.public !== false && o.owner === me.name ? o.public !== false : true, group: id(6), hue: o.hue,
+          title: (o.title + (J.type === 'extend' ? ' (extended)' : ' (edit)')).slice(0, 80), style, lyrics: J.type === 'extend' && J.lyrics ? (o.lyrics || '') + '\n\n' + J.lyrics : o.lyrics, instrumental: o.instrumental, plays: 0, likes: [], cover: o.cover, editOf: o.id, job: J };
+        db.songs[ns.id] = ns; save(); enqueue(ns);
+        return send(res, 200, { songs: [pub(ns, me)], left: Math.max(0, DAILY - me.made) });
+      }
+      if (p === '/api/songs/from-audio' && req.method === 'POST') { // Suno-style "upload audio": remix your own audio or hum into a song
+        if (!FAL_KEY) return send(res, 503, { error: 'This needs the fal key on the server.' });
+        const up = String(b.upload || ''); if (!/^[\w-]+\.(mp3|wav)$/.test(up) || !up.split('.')[0].endsWith('-' + me.name) || !fs.existsSync(path.join(UP_DIR, up))) return send(res, 400, { error: 'Upload your audio first.' });
+        const style = clean(b.style, 250); if (!style) return send(res, 400, { error: 'Describe the new style.' });
+        if (usedToday(me) + 1 > DAILY) return send(res, 429, { error: `You've used your ${DAILY} songs for today. Come back tomorrow!` });
+        const lyrics = clean(b.lyrics, 3000);
+        if (me.day !== today()) { me.day = today(); me.made = 0; } me.made++;
+        const ns = { id: id(8), owner: me.name, created: Date.now(), status: 'queued', public: b.public !== false, group: id(6), hue: Math.floor(Math.random() * 360), title: clean(b.title, 80) || 'My audio remix', style, lyrics, instrumental: !lyrics, plays: 0, likes: [],
+          fromUpload: true, job: { type: 'a2a', src: base + '/upload/' + up, mode: lyrics ? 'lyrics' : 'remix', originalTags: clean(b.originalStyle, 200) || 'song, vocals', tags: style } };
+        db.songs[ns.id] = ns; save(); enqueue(ns);
+        return send(res, 200, { songs: [pub(ns, me)], left: Math.max(0, DAILY - me.made) });
+      }
       if (p === '/api/personas' && req.method === 'GET') return send(res, 200, { personas: me.personas || [] });
       if (p === '/api/personas' && req.method === 'POST') {
         const sg = db.songs[b.song]; if (!sg || (sg.owner !== me.name && sg.public === false)) return send(res, 404, { error: 'Song not found' });
@@ -299,14 +366,17 @@ const server = http.createServer(async (req, res) => {
     const cm = p.match(/^\/cover\/([\w-]+\.jpg)$/);
     if (cm) { const f = path.join(COVER_DIR, cm[1]); if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=604800' }); return fs.createReadStream(f).pipe(res); }
     // audio with range support so the player can seek
+    const um2 = p.match(/^\/(upload|stems)\/([\w-]+)\.(mp3|wav)$/);
+    if (um2) { const f = path.join(um2[1] === 'upload' ? UP_DIR : STEM_DIR, um2[2] + '.' + um2[3]); if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'Content-Type': audioMime(f), 'Content-Length': fs.statSync(f).size, 'Cache-Control': 'public, max-age=86400', ...(url.searchParams.has('download') ? { 'Content-Disposition': `attachment; filename="${um2[2]}.${um2[3]}"` } : {}) }); return fs.createReadStream(f).pipe(res); }
     const am = p.match(/^\/audio\/([\w-]+)\.mp3$/);
     if (am) {
       const s = db.songs[am[1]], f = path.join(AUDIO_DIR, am[1] + '.mp3');
       if (!s || s.status !== 'ready' || !fs.existsSync(f)) { res.writeHead(404); return res.end(); }
       const size = fs.statSync(f).size, m = /bytes=(\d*)-(\d*)/.exec(req.headers.range || '');
-      const dl = url.searchParams.has('download') ? { 'Content-Disposition': `attachment; filename="${(s.title || 'song').replace(/[^\w\- ]/g, '')}.mp3"` } : {};
-      if (m) { const a = m[1] ? +m[1] : 0, z = m[2] ? +m[2] : size - 1; res.writeHead(206, { 'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${a}-${z}/${size}`, 'Content-Length': z - a + 1, ...dl }); return fs.createReadStream(f, { start: a, end: z }).pipe(res); }
-      res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes', 'Content-Length': size, 'Cache-Control': 'public, max-age=86400', ...dl }); return fs.createReadStream(f).pipe(res);
+      const dl = url.searchParams.has('download') ? { 'Content-Disposition': `attachment; filename="${(s.title || 'song').replace(/[^\w\- ]/g, '')}.${audioMime(f) === 'audio/wav' ? 'wav' : 'mp3'}"` } : {};
+      if (m) { const a = m[1] ? +m[1] : 0, z = m[2] ? +m[2] : size - 1; const mt = audioMime(f); res.writeHead(206, { 'Content-Type': mt, 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${a}-${z}/${size}`, 'Content-Length': z - a + 1, ...dl }); return fs.createReadStream(f, { start: a, end: z }).pipe(res); }
+      res.writeHead(200, { 'Content-Type': audioMime(f), 'Accept-Ranges': 'bytes', 'Content-Length': size, 'Cache-Control': 'public, max-age=86400', ...dl }); return fs.createReadStream(f).pipe(res);
     }
     // static files; every other path (/, /song/:id, /create, /library) is the app
     let f = path.normalize(path.join(PUB, p));
