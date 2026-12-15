@@ -29,7 +29,7 @@ const ENGINE = process.env.MUSIC_ENGINE || (FAL_KEY ? 'fal' : MM_KEY ? 'minimax'
 
 // ---------- storage ----------
 const DB_FILE = path.join(DATA_DIR, 'db.json');
-let db = { users: {}, sessions: {}, songs: {} };
+let db = { users: {}, sessions: {}, songs: {}, comments: [], playlists: {} };
 try { db = { ...db, ...JSON.parse(fs.readFileSync(DB_FILE, 'utf8')) }; } catch (_) {}
 let saveT = null;
 const save = () => { clearTimeout(saveT); saveT = setTimeout(() => { fs.writeFileSync(DB_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DB_FILE + '.tmp', DB_FILE); }, 150); };
@@ -177,8 +177,11 @@ setTimeout(pump, 1000);
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon' };
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const userOf = req => { const t = (req.headers.authorization || '').replace(/^Bearer /, ''); const u = db.sessions[t]; return u && db.users[u] ? db.users[u] : null; };
+db.comments = db.comments || []; db.playlists = db.playlists || {};
+const plPub = (pl, me) => ({ id: pl.id, name: pl.name, owner: pl.owner, public: pl.public !== false, mine: !!(me && me.name === pl.owner), created: pl.created, count: pl.songs.length,
+  cover: (pl.songs.map(i => db.songs[i]).find(x => x && x.cover) || {}).cover ? '/cover/' + pl.songs.map(i => db.songs[i]).find(x => x && x.cover).cover : null, hue: (db.songs[pl.songs[0]] || {}).hue });
 const pub = (s, me) => ({ id: s.id, title: s.title || 'Writing your song…', style: s.style, lyrics: s.lyrics, instrumental: !!s.instrumental, status: s.status, error: s.status === 'failed' ? s.error : undefined,
-  owner: s.owner, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine, cover: s.cover ? '/cover/' + s.cover : null, take: s.take, group: s.group, idea: s.idea });
+  owner: s.owner, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine, cover: s.cover ? '/cover/' + s.cover : null, comments: db.comments.filter(c => c.song === s.id).length, take: s.take, group: s.group, idea: s.idea });
 const usedToday = u => (u.day === today() ? u.made : 0);
 const rate = new Map(); // login attempts per IP
 async function body(req) { let n = 0; const chunks = []; for await (const c of req) { n += c.length; if (n > 64e3) throw new Error('too big'); chunks.push(c); } try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; } }
@@ -211,9 +214,15 @@ const server = http.createServer(async (req, res) => {
       const sm = p.match(/^\/api\/songs\/([\w-]+)(?:\/(like|play))?$/);
       if (sm && req.method === 'GET') { const s = db.songs[sm[1]]; if (!s || (s.public === false && (!me || me.name !== s.owner))) return send(res, 404, { error: 'Song not found' }); return send(res, 200, { song: pub(s, me) }); }
       if (sm && sm[2] === 'play' && req.method === 'POST') { const s = db.songs[sm[1]]; if (s) { s.plays = (s.plays || 0) + 1; save(); } return send(res, 200, { ok: true }); }
+      const cm2 = p.match(/^\/api\/songs\/([\w-]+)\/comments$/);
+      if (cm2 && req.method === 'GET') { const s = db.songs[cm2[1]]; if (!s || (s.public === false && (!me || me.name !== s.owner))) return send(res, 404, { error: 'Song not found' });
+        return send(res, 200, { comments: db.comments.filter(c => c.song === s.id).slice(-200).map(c => ({ ...c, mine: !!(me && (me.name === c.by || me.name === s.owner)) })) }); }
+      const pm = p.match(/^\/api\/playlists\/([\w-]+)$/);
+      if (pm && req.method === 'GET') { const pl = db.playlists[pm[1]]; if (!pl || (pl.public === false && (!me || me.name !== pl.owner))) return send(res, 404, { error: 'Playlist not found' });
+        return send(res, 200, { playlist: plPub(pl, me), songs: pl.songs.map(i => db.songs[i]).filter(x => x && x.status === 'ready' && (x.public !== false || (me && x.owner === me.name))).map(x => pub(x, me)) }); }
       const um = p.match(/^\/api\/users\/([a-z0-9_]{3,24})$/);
       if (um) { if (!db.users[um[1]]) return send(res, 404, { error: 'No such user' }); const list = Object.values(db.songs).filter(s => s.owner === um[1] && s.status === 'ready' && s.public !== false).sort((a, b) => b.created - a.created);
-        return send(res, 200, { name: um[1], since: db.users[um[1]].created, plays: list.reduce((n, s) => n + (s.plays || 0), 0), likes: list.reduce((n, s) => n + (s.likes || []).length, 0), songs: list.map(s => pub(s, me)) }); }
+        const U = db.users[um[1]]; return send(res, 200, { name: um[1], since: U.created, followers: Object.values(db.users).filter(x => (x.follows || []).includes(um[1])).length, following: (U.follows || []).length, iFollow: !!(me && (me.follows || []).includes(um[1])), playlists: Object.values(db.playlists).filter(pl => pl.owner === um[1] && pl.public !== false && pl.songs.length).map(pl => plPub(pl, me)), plays: list.reduce((n, s) => n + (s.plays || 0), 0), likes: list.reduce((n, s) => n + (s.likes || []).length, 0), songs: list.map(s => pub(s, me)) }); }
       if (!me) return send(res, 401, { error: 'Please log in.' });
       if (p === '/api/liked') return send(res, 200, { songs: Object.values(db.songs).filter(s => (s.likes || []).includes(me.name) && s.status === 'ready').sort((a, b) => b.created - a.created).map(s => pub(s, me)) });
       if (p === '/api/me') return send(res, 200, { name: me.name, left: Math.max(0, DAILY - usedToday(me)), daily: DAILY, engine: ENGINE });
@@ -248,7 +257,23 @@ const server = http.createServer(async (req, res) => {
       }
       if (sm && sm[2] === 'like' && req.method === 'POST') { const s = db.songs[sm[1]]; if (!s) return send(res, 404, { error: 'Song not found' }); s.likes = s.likes || []; const i = s.likes.indexOf(me.name); i < 0 ? s.likes.push(me.name) : s.likes.splice(i, 1); save(); return send(res, 200, { song: pub(s, me) }); }
       if (sm && req.method === 'PATCH') { const s = db.songs[sm[1]]; if (!s || s.owner !== me.name) return send(res, 404, { error: 'Song not found' }); if ('title' in b) s.title = clean(b.title, 80) || s.title; if ('public' in b) s.public = !!b.public; save(); return send(res, 200, { song: pub(s, me) }); }
-      if (sm && req.method === 'DELETE') { const s = db.songs[sm[1]]; if (!s || s.owner !== me.name) return send(res, 404, { error: 'Song not found' }); delete db.songs[s.id]; fs.rm(path.join(AUDIO_DIR, s.id + '.mp3'), () => {}); save(); return send(res, 200, { ok: true }); }
+      if (cm2 && req.method === 'POST') { const s = db.songs[cm2[1]]; const text = clean(b.text, 500); if (!s || (s.public === false && s.owner !== me.name)) return send(res, 404, { error: 'Song not found' }); if (!text) return send(res, 400, { error: 'Write a comment.' });
+        const recent = db.comments.filter(c => c.by === me.name && Date.now() - c.at < 6e4).length; if (recent >= 6) return send(res, 429, { error: 'Slow down a little.' });
+        const c = { id: id(6), song: s.id, by: me.name, text, at: Date.now() }; db.comments.push(c); save(); return send(res, 200, { comment: { ...c, mine: true } }); }
+      const dc = p.match(/^\/api\/comments\/([\w-]+)$/);
+      if (dc && req.method === 'DELETE') { const i = db.comments.findIndex(c => c.id === dc[1]); const c = db.comments[i]; if (!c || (c.by !== me.name && (db.songs[c.song] || {}).owner !== me.name)) return send(res, 404, { error: 'Comment not found' }); db.comments.splice(i, 1); save(); return send(res, 200, { ok: true }); }
+      const fm = p.match(/^\/api\/users\/([a-z0-9_]{3,24})\/follow$/);
+      if (fm && req.method === 'POST') { if (!db.users[fm[1]] || fm[1] === me.name) return send(res, 400, { error: "Can't follow that user." }); me.follows = me.follows || []; const i = me.follows.indexOf(fm[1]); i < 0 ? me.follows.push(fm[1]) : me.follows.splice(i, 1); save(); return send(res, 200, { following: i < 0 }); }
+      if (p === '/api/feed') { const f = me.follows || []; return send(res, 200, { follows: f.length, songs: Object.values(db.songs).filter(x => f.includes(x.owner) && x.status === 'ready' && x.public !== false).sort((a, b) => b.created - a.created).slice(0, 60).map(x => pub(x, me)) }); }
+      if (p === '/api/playlists' && req.method === 'GET') return send(res, 200, { playlists: Object.values(db.playlists).filter(pl => pl.owner === me.name).sort((a, b) => b.created - a.created).map(pl => plPub(pl, me)) });
+      if (p === '/api/playlists' && req.method === 'POST') { const name = clean(b.name, 60); if (!name) return send(res, 400, { error: 'Name your playlist.' }); if (Object.values(db.playlists).filter(pl => pl.owner === me.name).length >= 50) return send(res, 400, { error: 'You have 50 playlists already.' });
+        const pl = { id: id(7), owner: me.name, name, public: b.public !== false, songs: [], created: Date.now() }; if (b.song && db.songs[b.song]) pl.songs.push(b.song); db.playlists[pl.id] = pl; save(); return send(res, 200, { playlist: plPub(pl, me) }); }
+      const pa = p.match(/^\/api\/playlists\/([\w-]+)\/(add|remove)$/);
+      if (pa && req.method === 'POST') { const pl = db.playlists[pa[1]]; if (!pl || pl.owner !== me.name) return send(res, 404, { error: 'Playlist not found' }); const sg = db.songs[b.song]; if (!sg) return send(res, 404, { error: 'Song not found' });
+        pl.songs = pl.songs.filter(x => x !== sg.id); if (pa[2] === 'add') { if (pl.songs.length >= 500) return send(res, 400, { error: 'Playlist is full.' }); pl.songs.push(sg.id); } save(); return send(res, 200, { playlist: plPub(pl, me) }); }
+      if (pm && req.method === 'PATCH') { const pl = db.playlists[pm[1]]; if (!pl || pl.owner !== me.name) return send(res, 404, { error: 'Playlist not found' }); if ('name' in b) pl.name = clean(b.name, 60) || pl.name; if ('public' in b) pl.public = !!b.public; save(); return send(res, 200, { playlist: plPub(pl, me) }); }
+      if (pm && req.method === 'DELETE') { const pl = db.playlists[pm[1]]; if (!pl || pl.owner !== me.name) return send(res, 404, { error: 'Playlist not found' }); delete db.playlists[pl.id]; save(); return send(res, 200, { ok: true }); }
+      if (sm && req.method === 'DELETE') { const s = db.songs[sm[1]]; if (!s || s.owner !== me.name) return send(res, 404, { error: 'Song not found' }); delete db.songs[s.id]; db.comments = db.comments.filter(c => c.song !== s.id); fs.rm(path.join(AUDIO_DIR, s.id + '.mp3'), () => {}); save(); return send(res, 200, { ok: true }); }
       return send(res, 404, { error: 'Not found' });
     }
     const cm = p.match(/^\/cover\/([\w-]+\.jpg)$/);

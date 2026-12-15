@@ -29,7 +29,7 @@ function statusLayer(s) {
 function card(s) {
   return `<div class="song${current && current.id === s.id && !$('#audio').paused ? ' playing' : ''}" data-id="${s.id}">
     <div class="cover">${cover(s)}${statusLayer(s)}${s.status === 'ready' ? `<button class="playbtn" data-play="${s.id}" aria-label="Play ${esc(s.title)}">▶</button>` : ''}</div>
-    <h3>${esc(s.title)}</h3><div class="meta"><a href="/u/${esc(s.owner)}" data-nav>@${esc(s.owner)}</a>${s.status === 'ready' ? `<span>▶ ${s.plays}</span><span>♥ ${s.likes}</span>` : ''}</div></div>`;
+    <h3>${esc(s.title)}</h3><div class="meta"><a href="/u/${esc(s.owner)}" data-nav>@${esc(s.owner)}</a>${s.status === 'ready' ? `<span>▶ ${s.plays}</span><span>♥ ${s.likes}</span>${s.comments ? `<span>💬 ${s.comments}</span>` : ''}` : ''}</div></div>`;
 }
 function bindCards(list) {
   const byId = Object.fromEntries(list.map(s => [s.id, s])), ready = list.filter(s => s.status === 'ready');
@@ -41,16 +41,55 @@ function bindCards(list) {
 }
 const grid = (songs, empty) => songs.length ? songs.map(card).join('') : `<p class="empty">${empty}</p>`;
 
+const plCard = pl => `<a class="plcard" href="/p/${pl.id}" data-nav><div class="plart" style="--h:${pl.hue ?? 200}">${pl.cover ? `<img src="${pl.cover}" alt="" loading="lazy">` : '♫'}</div><b>${esc(pl.name)}</b><small>${pl.count} song${pl.count === 1 ? '' : 's'}${pl.public ? '' : ' · private'}</small></a>`;
+function sheet(html) { let m = $('#sheet'); if (!m) { m = document.createElement('div'); m.id = 'sheet'; m.className = 'sheet'; document.body.appendChild(m); m.onclick = e => { if (e.target === m) m.hidden = true; }; } m.innerHTML = `<div class="sheetcard">${html}</div>`; m.hidden = false; return m; }
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#sheet')) $('#sheet').hidden = true; });
+async function addToPlaylist(s) {
+  if (!me) return login(location.pathname);
+  const { playlists } = await api('playlists');
+  const m = sheet(`<h3>Add “${esc(s.title)}” to…</h3><div class="pllist">${playlists.map(pl => `<button data-pl="${pl.id}">${esc(pl.name)} <small>${pl.count}</small></button>`).join('') || '<p class="empty">No playlists yet.</p>'}</div>
+    <form class="row" id="npf"><input id="npn" type="text" maxlength="60" placeholder="New playlist name" style="flex:1"><button class="btn go small">Create + add</button></form>`);
+  m.querySelectorAll('[data-pl]').forEach(b => b.onclick = async () => { await api(`playlists/${b.dataset.pl}/add`, { body: { song: s.id } }); m.hidden = true; toast('Added to ' + b.firstChild.textContent.trim()); });
+  $('#npf').onsubmit = async e => { e.preventDefault(); const n = $('#npn').value.trim(); if (!n) return; try { await api('playlists', { body: { name: n, song: s.id } }); m.hidden = true; toast('Playlist made'); } catch (er) { toast(er.message); } };
+}
+async function playlistPage(pid) {
+  $('#view').innerHTML = '<p class="empty">Loading…</p>';
+  let d; try { d = await api('playlists/' + pid); } catch (e) { $('#view').innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
+  const pl = d.playlist, songs = d.songs, mins = Math.round(songs.reduce((n, s) => n + (s.duration || 0), 0) / 60);
+  $('#view').innerHTML = `<div class="prof"><div class="plart big" style="--h:${pl.hue ?? 200}">${pl.cover ? `<img src="${pl.cover}" alt="">` : '♫'}</div><div><small class="kicker">Playlist${pl.public ? '' : ' · private'}</small><h1>${esc(pl.name)}</h1>
+    <p class="lead">by <a href="/u/${esc(pl.owner)}" data-nav>@${esc(pl.owner)}</a> · ${songs.length} songs${mins ? ` · ${mins} min` : ''}</p>
+    <div class="row">${songs.length ? '<button class="btn go" id="pa">▶ Play all</button><button class="btn" id="sh2">🔀 Shuffle</button>' : ''}${pl.mine ? `<button class="btn small" id="plpub">${pl.public ? '🌍 Public' : '🔒 Private'}</button><button class="btn small" id="plren">Rename</button><button class="btn small" id="pldel">Delete</button>` : ''}</div></div></div>
+    <ol class="tracks">${songs.map((s, i) => `<li data-id="${s.id}"><span class="n">${i + 1}</span><div class="tcov">${cover(s, true)}</div><div class="tt"><b>${esc(s.title)}</b><small>@${esc(s.owner)}${s.style ? ' · ' + esc(s.style.slice(0, 60)) : ''}</small></div><span class="d">${fmtT(s.duration)}</span>${pl.mine ? `<button class="ghost rm" data-rm="${s.id}" aria-label="Remove from playlist">✕</button>` : ''}</li>`).join('') || '<p class="empty">Add songs with the ＋ Playlist button on any song.</p>'}</ol>`;
+  document.querySelectorAll('.tracks li').forEach(li => li.onclick = e => { const r = e.target.closest('[data-rm]'); if (r) { e.stopPropagation(); api(`playlists/${pl.id}/remove`, { body: { song: r.dataset.rm } }).then(() => playlistPage(pid)); return; } play(songs.find(s => s.id === li.dataset.id), songs); });
+  if ($('#pa')) { $('#pa').onclick = () => play(songs[0], songs); $('#sh2').onclick = () => { const q = [...songs].sort(() => Math.random() - .5); current = null; play(q[0], q); }; }
+  if (pl.mine) {
+    $('#plpub').onclick = async () => { await api('playlists/' + pl.id, { method: 'PATCH', body: { public: !pl.public } }); playlistPage(pid); };
+    $('#plren').onclick = async () => { const n = prompt('Playlist name', pl.name); if (!n) return; await api('playlists/' + pl.id, { method: 'PATCH', body: { name: n } }); playlistPage(pid); };
+    $('#pldel').onclick = async () => { if (!confirm('Delete this playlist? The songs stay.')) return; await api('playlists/' + pl.id, { method: 'DELETE' }); go('/library'); };
+  }
+}
+async function comments(s) {
+  const box = $('#cmts'); if (!box) return;
+  const { comments: list } = await api(`songs/${s.id}/comments`);
+  box.innerHTML = `<h2>Comments <small>${list.length || ''}</small></h2>${me ? `<form class="row" id="cf"><input id="ct" type="text" maxlength="500" placeholder="Say something nice about this song…" style="flex:1" autocomplete="off"><button class="btn go small">Post</button></form>` : `<p class="tips"><a href="/login" data-nav>Log in</a> to comment.</p>`}
+    <ul class="clist">${list.slice().reverse().map(c => `<li><a href="/u/${esc(c.by)}" data-nav>@${esc(c.by)}</a> <small>${ago(c.at)}</small>${c.mine ? `<button class="ghost cdel" data-c="${c.id}" aria-label="Delete comment">✕</button>` : ''}<p>${esc(c.text)}</p></li>`).join('') || '<li class="empty">No comments yet.</li>'}</ul>`;
+  if ($('#cf')) $('#cf').onsubmit = async e => { e.preventDefault(); const text = $('#ct').value.trim(); if (!text) return; try { await api(`songs/${s.id}/comments`, { body: { text } }); comments(s); } catch (er) { toast(er.message); } };
+  box.querySelectorAll('[data-c]').forEach(b => b.onclick = async () => { await api('comments/' + b.dataset.c, { method: 'DELETE' }); comments(s); });
+}
+
 // ---------- pages ----------
 async function explore(sort = 'new', q = '') {
   $('#view').innerHTML = `<section class="hero"><h1>Every song starts<br>as a sentence.</h1><p class="lead">Describe a feeling, a story or a joke. Songsmith writes the lyrics, picks the sound and sings it back to you in two versions.</p>
     <form class="bigask" id="ask"><input id="askIn" type="text" maxlength="500" placeholder="A song about…" aria-label="Song description"><button class="btn go">Create</button></form></section>
-    <div class="row between"><h2>Discover</h2><div class="seg"><button data-s="new" class="${sort === 'new' ? 'on' : ''}">Newest</button><button data-s="top" class="${sort === 'top' ? 'on' : ''}">Most loved</button></div></div>
+    <div class="row between"><h2>Discover</h2><div class="seg"><button data-s="new" class="${sort === 'new' ? 'on' : ''}">Newest</button><button data-s="top" class="${sort === 'top' ? 'on' : ''}">Most loved</button><button data-s="following" class="${sort === 'following' ? 'on' : ''}">Following</button></div></div>
     <input id="q" class="search" type="search" placeholder="Search songs, styles, people" value="${esc(q)}" aria-label="Search songs"><div class="grid" id="g"><p class="empty">Loading…</p></div>`;
   $('#ask').onsubmit = e => { e.preventDefault(); sessionStorage.setItem('ss_prefill', JSON.stringify({ idea: $('#askIn').value })); go('/create'); };
-  document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => explore(b.dataset.s, $('#q').value));
+  document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { if (b.dataset.s === 'following' && !me) return login('/'); explore(b.dataset.s, $('#q').value); });
+  if (sort === 'following') $('#q').hidden = true;
   let t; $('#q').oninput = () => { clearTimeout(t); t = setTimeout(() => load($('#q').value), 300); };
-  const load = async qq => { const { songs } = await api(`explore?sort=${sort}&q=${encodeURIComponent(qq || '')}`); $('#g').innerHTML = grid(songs, qq ? 'Nothing matches that.' : 'No songs yet. Be the first!'); bindCards(songs); };
+  const load = async qq => {
+    if (sort === 'following') { const f = await api('feed'); $('#g').innerHTML = grid(f.songs, f.follows ? 'The people you follow haven\'t posted songs yet.' : 'Follow people from their profile to see their new songs here.'); bindCards(f.songs); return; }
+    const { songs } = await api(`explore?sort=${sort}&q=${encodeURIComponent(qq || '')}`); $('#g').innerHTML = grid(songs, qq ? 'Nothing matches that.' : 'No songs yet. Be the first!'); bindCards(songs); };
   load(q);
 }
 
@@ -112,8 +151,12 @@ function create(mode) {
 async function library(tab = 'mine') {
   if (!me) return login('/library');
   $('#view').innerHTML = `<h1>Library</h1><p class="lead">${me.left} of ${me.daily} songs left today.</p>
-    <div class="seg"><button data-t="mine" class="${tab === 'mine' ? 'on' : ''}">My songs</button><button data-t="liked" class="${tab === 'liked' ? 'on' : ''}">Liked</button></div><div class="grid" id="g"><p class="empty">Loading…</p></div>`;
+    <div class="seg"><button data-t="mine" class="${tab === 'mine' ? 'on' : ''}">My songs</button><button data-t="liked" class="${tab === 'liked' ? 'on' : ''}">Liked</button><button data-t="playlists" class="${tab === 'playlists' ? 'on' : ''}">Playlists</button></div><div class="grid" id="g"><p class="empty">Loading…</p></div>`;
   document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => library(b.dataset.t));
+  if (tab === 'playlists') {
+    const drawPl = async () => { const { playlists } = await api('playlists'); $('#g').innerHTML = `<button class="plcard new" id="npl"><span>＋</span>New playlist</button>` + playlists.map(plCard).join(''); $('#npl').onclick = async () => { const n = prompt('Playlist name'); if (!n) return; try { await api('playlists', { body: { name: n } }); drawPl(); } catch (e) { toast(e.message); } }; };
+    return drawPl();
+  }
   const draw = async () => {
     const { songs } = await api(tab === 'liked' ? 'liked' : 'songs'); if (location.pathname !== '/library') return;
     $('#g').innerHTML = grid(songs, tab === 'liked' ? 'Songs you ♥ show up here.' : `No songs yet. <a href="/create" data-nav>Make your first one</a>.`); bindCards(songs);
@@ -126,8 +169,10 @@ async function profile(name) {
   $('#view').innerHTML = '<p class="empty">Loading…</p>';
   const u = await api('users/' + name);
   $('#view').innerHTML = `<div class="prof"><div class="avatar" style="--h:${[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % 360}">${esc(name[0].toUpperCase())}</div>
-    <div><h1>@${esc(u.name)}</h1><p class="lead">${u.songs.length} songs · ▶ ${u.plays} plays · ♥ ${u.likes} likes · joined ${new Date(u.since).toLocaleDateString()}</p>
-    ${u.songs.length ? `<button class="btn go" id="pa">▶ Play all</button>` : ''}</div></div><div class="grid">${grid(u.songs, 'No public songs yet.')}</div>`;
+    <div><h1>@${esc(u.name)}</h1><p class="lead">${u.songs.length} songs · <b id="fc">${u.followers}</b> followers · ${u.following} following · ▶ ${u.plays} plays · ♥ ${u.likes} likes · joined ${new Date(u.since).toLocaleDateString()}</p>
+    <div class="row">${u.songs.length ? `<button class="btn go" id="pa">▶ Play all</button>` : ''}${me && me.name !== u.name ? `<button class="btn" id="fol">${u.iFollow ? '✓ Following' : '＋ Follow'}</button>` : ''}</div></div></div>
+    ${u.playlists.length ? `<h2>Playlists</h2><div class="grid">${u.playlists.map(plCard).join('')}</div><h2>Songs</h2>` : ''}<div class="grid">${grid(u.songs, 'No public songs yet.')}</div>`;
+  if ($('#fol')) $('#fol').onclick = async () => { const j = await api(`users/${u.name}/follow`, { body: {} }); u.iFollow = j.following; u.followers += j.following ? 1 : -1; $('#fol').textContent = j.following ? '✓ Following' : '＋ Follow'; $('#fc').textContent = u.followers; };
   bindCards(u.songs); if ($('#pa')) $('#pa').onclick = () => play(u.songs[0], u.songs);
 }
 
@@ -139,13 +184,15 @@ async function songPage(id) {
   $('#view').innerHTML = `<div class="songpage"><div><div class="cover big">${cover(s, true)}${statusLayer(s)}</div></div>
     <div><h1>${esc(s.title)}${s.take ? ` <small class="takeb">v${s.take}</small>` : ''}</h1><div class="by">by <a href="/u/${esc(s.owner)}" data-nav>@${esc(s.owner)}</a> · ${ago(s.created)}${s.status === 'ready' ? ` · ▶ ${s.plays} plays` : ''}</div>
       ${s.style ? `<div class="stylechip">${esc(s.style)}</div>` : ''}
-      <div class="row actions">${s.status === 'ready' ? `<button class="btn go" id="sp">▶ Play</button><button class="btn" id="lk">${s.liked ? '♥' : '♡'} ${s.likes}</button><button class="btn" id="rmx" title="Make two new takes with the same lyrics and style">🔁 Remix</button><button class="btn" id="sh">Share</button><a class="btn" href="/audio/${s.id}.mp3?download" download>Download</a>` : ''}
-        <button class="btn small" id="reuse">Reuse prompt</button>${s.mine ? `<button class="btn small" id="pubt">${s.public ? '🌍 Public' : '🔒 Private'}</button><button class="btn small" id="ren">Rename</button><button class="btn small" id="del">Delete</button>` : ''}</div>${lyr}</div></div>`;
+      <div class="row actions">${s.status === 'ready' ? `<button class="btn go" id="sp">▶ Play</button><button class="btn" id="lk">${s.liked ? '♥' : '♡'} ${s.likes}</button><button class="btn" id="rmx" title="Make two new takes with the same lyrics and style">🔁 Remix</button><button class="btn" id="apl">＋ Playlist</button><button class="btn" id="sh">Share</button><a class="btn" href="/audio/${s.id}.mp3?download" download>Download</a>` : ''}
+        <button class="btn small" id="reuse">Reuse prompt</button>${s.mine ? `<button class="btn small" id="pubt">${s.public ? '🌍 Public' : '🔒 Private'}</button><button class="btn small" id="ren">Rename</button><button class="btn small" id="del">Delete</button>` : ''}</div>${lyr}<div id="cmts" class="cmts"></div></div></div>`;
+  if (s.status === 'ready') comments(s);
   $('#reuse').onclick = () => { sessionStorage.setItem('ss_prefill', JSON.stringify(s.lyrics && !s.instrumental ? { title: s.title, lyrics: s.lyrics, style: s.style } : { idea: s.idea || s.title, style: s.style })); go('/create'); };
   if (s.status === 'ready') {
     $('#sp').onclick = () => play(s, [s]);
     $('#lk').onclick = async () => { if (!me) return login(location.pathname); const j = await api(`songs/${s.id}/like`, { body: {} }); $('#lk').textContent = `${j.song.liked ? '♥' : '♡'} ${j.song.likes}`; if (current && current.id === s.id) { current.liked = j.song.liked; paintLike(); } };
     $('#rmx').onclick = async () => { if (!me) return login(location.pathname); try { const j = await api('songs', { body: { remixOf: s.id, public: true } }); me.left = j.left; toast('Two new takes are on their way!'); go('/library'); } catch (e) { toast(e.message); } };
+    $('#apl').onclick = () => addToPlaylist(s);
     $('#sh').onclick = async () => { const u = location.origin + '/song/' + s.id; try { if (navigator.share) await navigator.share({ title: s.title, url: u }); else { await navigator.clipboard.writeText(u); toast('Link copied'); } } catch (_) {} };
   } else if (s.status !== 'failed') { clearTimeout(pollT); pollT = setTimeout(() => location.pathname === '/song/' + id && songPage(id), 4000); }
   if (s.mine) {
@@ -172,10 +219,10 @@ async function loadMe() {
 // ---------- router ----------
 function go(p) { history.pushState(null, '', p); route(); }
 function route() {
-  clearTimeout(pollT); const p = location.pathname;
+  clearTimeout(pollT); const p = location.pathname; if ($('#sheet')) $('#sheet').hidden = true;
   document.querySelectorAll('.side nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === p));
-  const m = p.match(/^\/song\/([\w-]+)/), u = p.match(/^\/u\/([a-z0-9_]{3,24})/);
-  Promise.resolve().then(() => m ? songPage(m[1]) : u ? profile(u[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/login' ? login() : explore()).catch(e => toast(e.message));
+  const m = p.match(/^\/song\/([\w-]+)/), u = p.match(/^\/u\/([a-z0-9_]{3,24})/), pl = p.match(/^\/p\/([\w-]+)/);
+  Promise.resolve().then(() => m ? songPage(m[1]) : pl ? playlistPage(pl[1]) : u ? profile(u[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/login' ? login() : explore()).catch(e => toast(e.message));
   if (me) api('me').then(j => { me = j; const c = document.querySelector('.credits'); if (c) c.textContent = `${me.left}/${me.daily} today`; }).catch(() => {});
   window.scrollTo(0, 0);
 }
