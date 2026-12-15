@@ -1,8 +1,11 @@
-// Songsmith front end: explore, create, library, song pages and a player with a live audio visualiser.
+// Songsmith front end: explore (search, newest/most loved), create (simple/custom, advanced options,
+// two takes), library (mine/liked), song pages (lyrics that follow the music, remix, reuse prompt),
+// profiles, and a player with queue, likes, volume, keyboard control and a live visualiser.
 const $ = s => document.querySelector(s);
-let token = localStorage.getItem('ss_token') || '', me = null, current = null, pollT = null;
+let token = localStorage.getItem('ss_token') || '', me = null, current = null, queue = [], pollT = null;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtT = s => !isFinite(s) ? '0:00' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const ago = t => { const m = Math.round((Date.now() - t) / 6e4); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : Math.round(m / 1440) + ' d ago'; };
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(t._t); t._t = setTimeout(() => t.classList.remove('on'), 3200); }
 async function api(path, opts = {}) {
   const r = await fetch('/api/' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: opts.body ? JSON.stringify(opts.body) : undefined });
@@ -10,72 +13,87 @@ async function api(path, opts = {}) {
   if (!r.ok) throw new Error(j.error || 'Something went wrong'); return j;
 }
 
-// generative cover: every song gets its own gradient "record sleeve" from its hue
+// cover: the AI album art when there is one, otherwise a generated gradient sleeve
 function cover(s, big) {
   const h = s.hue ?? 280, h2 = (h + 40) % 360, h3 = (h + 300) % 360;
-  return `<div class="art" style="background:
-    radial-gradient(circle at 30% 25%, hsl(${h2} 95% 68% / .95), transparent 45%),
-    radial-gradient(circle at 75% 70%, hsl(${h3} 90% 55% / .9), transparent 50%),
-    conic-gradient(from ${h}deg at 60% 40%, hsl(${h} 70% 35%), hsl(${h2} 80% 45%), hsl(${h3} 70% 30%), hsl(${h} 70% 35%))"></div>
-    <div class="eq"><i></i><i></i><i></i></div>${big ? '' : `<div class="title">${esc(s.title)}</div>`}`;
+  const art = s.cover ? `<img class="art" src="${s.cover}" alt="" loading="lazy">` : `<div class="art" style="background:
+    radial-gradient(circle at 30% 25%, hsl(${h2} 95% 68% / .95), transparent 45%), radial-gradient(circle at 75% 70%, hsl(${h3} 90% 55% / .9), transparent 50%),
+    conic-gradient(from ${h}deg at 60% 40%, hsl(${h} 70% 35%), hsl(${h2} 80% 45%), hsl(${h3} 70% 30%), hsl(${h} 70% 35%))"></div>`;
+  return `${art}<div class="eq"><i></i><i></i><i></i></div>${big || s.cover ? '' : `<div class="title">${esc(s.title)}</div>`}${s.take ? `<span class="take">v${s.take}</span>` : ''}`;
 }
 function statusLayer(s) {
   if (s.status === 'ready') return '';
   if (s.status === 'failed') return `<div class="status bad">Couldn't make this one<br><small>${esc(s.error || '')}</small></div>`;
-  return `<div class="status"><div><div class="spin"></div>${s.status === 'queued' ? 'Waiting…' : 'Making your song…'}<br><small style="color:var(--dim)">usually 1–3 min</small></div></div>`;
+  return `<div class="status"><div><div class="spin"></div>${s.status === 'queued' ? 'Waiting…' : s.title === 'Writing your song…' ? 'Writing lyrics…' : 'Making the music…'}<br><small>usually 1–3 min</small><div class="prog"><i></i></div></div></div>`;
 }
 function card(s) {
   return `<div class="song${current && current.id === s.id && !$('#audio').paused ? ' playing' : ''}" data-id="${s.id}">
     <div class="cover">${cover(s)}${statusLayer(s)}${s.status === 'ready' ? `<button class="playbtn" data-play="${s.id}" aria-label="Play ${esc(s.title)}">▶</button>` : ''}</div>
-    <h3>${esc(s.title)}</h3><div class="meta"><span>@${esc(s.owner)}</span>${s.status === 'ready' ? `<span>▶ ${s.plays}</span><span>♥ ${s.likes}</span>` : ''}</div></div>`;
+    <h3>${esc(s.title)}</h3><div class="meta"><a href="/u/${esc(s.owner)}" data-nav>@${esc(s.owner)}</a>${s.status === 'ready' ? `<span>▶ ${s.plays}</span><span>♥ ${s.likes}</span>` : ''}</div></div>`;
 }
 function bindCards(list) {
-  const byId = Object.fromEntries(list.map(s => [s.id, s]));
+  const byId = Object.fromEntries(list.map(s => [s.id, s])), ready = list.filter(s => s.status === 'ready');
   document.querySelectorAll('.song').forEach(el => el.onclick = e => {
-    const pb = e.target.closest('[data-play]'); if (pb) { e.stopPropagation(); play(byId[pb.dataset.play]); return; }
+    if (e.target.closest('a')) return;
+    const pb = e.target.closest('[data-play]'); if (pb) { e.stopPropagation(); play(byId[pb.dataset.play], ready); return; }
     go('/song/' + el.dataset.id);
   });
 }
+const grid = (songs, empty) => songs.length ? songs.map(card).join('') : `<p class="empty">${empty}</p>`;
 
 // ---------- pages ----------
-async function explore(sort = 'new') {
-  $('#view').innerHTML = `<h1>Every song starts as a sentence.</h1><p class="lead">Describe a feeling, a story or a joke. Songsmith writes the lyrics, picks the sound and sings it back to you.</p>
-    <a class="btn go" href="/create" data-nav="/create">Make a song</a>
-    <h2>Fresh from the community</h2><div class="seg"><button data-s="new" class="${sort === 'new' ? 'on' : ''}">Newest</button><button data-s="top" class="${sort === 'top' ? 'on' : ''}">Most loved</button></div><div class="grid" id="g"><p class="empty">Loading…</p></div>`;
-  document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => explore(b.dataset.s));
-  const { songs } = await api('explore?sort=' + sort);
-  $('#g').innerHTML = songs.length ? songs.map(card).join('') : '<p class="empty">No songs yet. Be the first!</p>'; bindCards(songs);
+async function explore(sort = 'new', q = '') {
+  $('#view').innerHTML = `<section class="hero"><h1>Every song starts<br>as a sentence.</h1><p class="lead">Describe a feeling, a story or a joke. Songsmith writes the lyrics, picks the sound and sings it back to you in two versions.</p>
+    <form class="bigask" id="ask"><input id="askIn" type="text" maxlength="500" placeholder="A song about…" aria-label="Song description"><button class="btn go">Create</button></form></section>
+    <div class="row between"><h2>Discover</h2><div class="seg"><button data-s="new" class="${sort === 'new' ? 'on' : ''}">Newest</button><button data-s="top" class="${sort === 'top' ? 'on' : ''}">Most loved</button></div></div>
+    <input id="q" class="search" type="search" placeholder="Search songs, styles, people" value="${esc(q)}" aria-label="Search songs"><div class="grid" id="g"><p class="empty">Loading…</p></div>`;
+  $('#ask').onsubmit = e => { e.preventDefault(); sessionStorage.setItem('ss_prefill', JSON.stringify({ idea: $('#askIn').value })); go('/create'); };
+  document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => explore(b.dataset.s, $('#q').value));
+  let t; $('#q').oninput = () => { clearTimeout(t); t = setTimeout(() => load($('#q').value), 300); };
+  const load = async qq => { const { songs } = await api(`explore?sort=${sort}&q=${encodeURIComponent(qq || '')}`); $('#g').innerHTML = grid(songs, qq ? 'Nothing matches that.' : 'No songs yet. Be the first!'); bindCards(songs); };
+  load(q);
 }
 
-const STYLE_CHIPS = ['pop', 'rock', 'hip hop', 'r&b', 'lo-fi', 'edm', 'acoustic', 'jazz', 'country', 'k-pop', 'bollywood', 'reggaeton', 'cinematic', 'female vocals', 'male vocals', 'upbeat', 'sad', 'dreamy', 'epic'];
-const IDEAS = ['a funny song about my cat who thinks she is a lion', 'a summer love song about meeting at a beach café in Lisbon', 'an epic anthem for a team that never gives up', 'a lo-fi song about studying late at night with chai', 'a birthday song for my best friend Riya'];
-function create(mode = 'simple') {
+const STYLE_CHIPS = ['pop', 'rock', 'hip hop', 'r&b', 'lo-fi', 'edm', 'acoustic', 'jazz', 'country', 'k-pop', 'bollywood', 'punjabi', 'reggaeton', 'afrobeats', 'cinematic', 'upbeat', 'sad', 'dreamy', 'epic', 'romantic'];
+const IDEAS = ['a funny song about my cat who thinks she is a lion', 'a summer love song about meeting at a beach café in Lisbon', 'an epic anthem for a team that never gives up', 'a lo-fi song about studying late at night with chai', 'a birthday song for my best friend Riya', 'a monsoon love song in Hindi'];
+function create(mode) {
   if (!me) return login('/create');
-  $('#view').innerHTML = `<h1>Make a song</h1><p class="lead">${me.left} of ${me.daily} songs left today.</p>
+  const pre = JSON.parse(sessionStorage.getItem('ss_prefill') || 'null'); sessionStorage.removeItem('ss_prefill');
+  mode = mode || (pre && pre.lyrics ? 'custom' : 'simple');
+  const v = pre || {};
+  $('#view').innerHTML = `<h1>Create</h1><p class="lead">${me.left} of ${me.daily} songs left today · each create makes two versions.</p>
     <div class="create"><div class="card">
       <div class="seg"><button data-m="simple" class="${mode === 'simple' ? 'on' : ''}">Simple</button><button data-m="custom" class="${mode === 'custom' ? 'on' : ''}">Custom</button></div>
       ${mode === 'simple' ? `
         <label for="idea">Song description <small>what it's about, the vibe, who it's for</small></label>
-        <textarea id="idea" rows="4" maxlength="500" placeholder="${esc(IDEAS[Math.floor(Math.random() * IDEAS.length)])}"></textarea>
-        <div class="chips">${IDEAS.slice(0, 3).map(i => `<button type="button" data-idea="${esc(i)}">${esc(i.slice(0, 34))}…</button>`).join('')}</div>` : `
-        <label for="title">Title</label><input id="title" type="text" maxlength="80" placeholder="Untitled">
-        <label for="lyrics">Lyrics <small>use [Verse], [Chorus], [Bridge] on their own lines</small></label>
-        <textarea id="lyrics" rows="10" maxlength="3000" placeholder="[Verse]\n…\n\n[Chorus]\n…"></textarea>
-        <div class="row" style="margin-top:8px"><input id="about" type="text" maxlength="300" placeholder="No lyrics yet? Say what it's about…" style="flex:1"><button class="btn small" id="write" type="button">✍️ Write lyrics</button></div>`}
-      <label for="style">Style <small>${mode === 'simple' ? 'optional' : 'genre, mood, instruments, voice'}</small></label>
-      <input id="style" type="text" maxlength="300" placeholder="e.g. dreamy indie pop, female vocals, 100 bpm">
+        <textarea id="idea" rows="4" maxlength="500" placeholder="${esc(IDEAS[Math.floor(Math.random() * IDEAS.length)])}">${esc(v.idea || '')}</textarea>
+        <div class="chips">${IDEAS.slice(0, 4).map(i => `<button type="button" data-idea="${esc(i)}">${esc(i.slice(0, 32))}…</button>`).join('')}</div>` : `
+        <label for="title">Title</label><input id="title" type="text" maxlength="80" placeholder="Untitled" value="${esc(v.title || '')}">
+        <label for="lyrics">Lyrics <small>[Verse], [Chorus], [Bridge] on their own lines</small></label>
+        <textarea id="lyrics" rows="11" maxlength="3000" placeholder="[Verse]\n…\n\n[Chorus]\n…">${esc(v.lyrics || '')}</textarea>
+        <div class="row tight"><input id="about" type="text" maxlength="300" placeholder="No lyrics yet? Say what it's about…" style="flex:1"><button class="btn small" id="write" type="button">✍️ Write lyrics</button></div>`}
+      <label for="style">Style of music <small>${mode === 'simple' ? 'optional' : 'genre, mood, instruments'}</small></label>
+      <input id="style" type="text" maxlength="250" placeholder="e.g. dreamy indie pop, 100 bpm" value="${esc(v.style || '')}">
       <div class="chips">${STYLE_CHIPS.map(c => `<button type="button" data-chip="${c}">${c}</button>`).join('')}</div>
-      <div class="row"><label class="switch"><input type="checkbox" id="inst"> Instrumental</label><label class="switch"><input type="checkbox" id="pub" checked> Show in Explore</label></div>
-      <div class="row"><button class="btn go" id="make" ${me.left ? '' : 'disabled'}>🎵 Create song</button><span class="left" id="mk"></span></div>
+      <details class="adv"><summary>More options</summary>
+        <label>Vocals</label><div class="seg" id="vocal"><button type="button" data-v="" class="on">Auto</button><button type="button" data-v="female">Female</button><button type="button" data-v="male">Male</button></div>
+        <label for="exclude">Exclude styles <small>things you don't want, e.g. autotune, heavy drums</small></label><input id="exclude" type="text" maxlength="100">
+        <label>Versions</label><div class="seg" id="vers"><button type="button" data-n="2" class="on">2 versions</button><button type="button" data-n="1">1 version</button></div>
+      </details>
+      <div class="row"><label class="switch"><input type="checkbox" id="inst"> Instrumental</label><label class="switch"><input type="checkbox" id="pub" checked> Show in Discover</label></div>
+      <div class="row"><button class="btn go big" id="make" ${me.left ? '' : 'disabled'}>🎵 Create</button><span class="left" id="mk"></span></div>
     </div>
-    <div><h2 style="margin-top:0">Tips for great songs</h2><ul class="tips">
-      <li>Be specific: names, places and little details make lyrics feel real.</li>
-      <li>Name 2–4 style words: a genre, a mood, an instrument and a voice.</li>
-      <li>Write in any language: Hindi, Portuguese, English and more.</li>
-      <li>In Custom, keep each chorus the same so it becomes the hook.</li></ul></div></div>`;
+    <div class="tipsbox"><h2 style="margin-top:0">Tips for great songs</h2><ul class="tips">
+      <li><b>Be specific.</b> Names, places and small details make lyrics feel real.</li>
+      <li><b>2–4 style words</b> work best: a genre, a mood, an instrument.</li>
+      <li><b>Any language</b> works: Hindi, Portuguese, Spanish, English…</li>
+      <li><b>Custom mode:</b> repeat the same chorus so it becomes the hook.</li>
+      <li>Like one version? Open it and press <b>Remix</b> for more takes.</li></ul></div></div>`;
   document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => create(b.dataset.m));
   document.querySelectorAll('[data-idea]').forEach(b => b.onclick = () => { $('#idea').value = b.dataset.idea; });
   document.querySelectorAll('[data-chip]').forEach(b => b.onclick = () => { const s = $('#style'); s.value = (s.value ? s.value.replace(/,\s*$/, '') + ', ' : '') + b.dataset.chip; });
+  const segPick = sel => document.querySelectorAll(sel + ' button').forEach(b => b.onclick = () => { document.querySelectorAll(sel + ' button').forEach(x => x.classList.toggle('on', x === b)); });
+  segPick('#vocal'); segPick('#vers');
   if ($('#write')) $('#write').onclick = async () => {
     const idea = $('#about').value.trim() || $('#title').value.trim(); if (!idea) return toast('Say what the song is about first.');
     $('#write').disabled = true; $('#write').textContent = 'Writing…';
@@ -83,56 +101,71 @@ function create(mode = 'simple') {
     catch (e) { toast(e.message); } finally { $('#write').disabled = false; $('#write').textContent = '✍️ Write lyrics'; }
   };
   $('#make').onclick = async () => {
-    const b = { mode, style: $('#style').value, instrumental: $('#inst').checked, public: $('#pub').checked };
+    const b = { mode, style: $('#style').value, instrumental: $('#inst').checked, public: $('#pub').checked, vocal: $('#vocal .on').dataset.v, exclude: $('#exclude').value, versions: +$('#vers .on').dataset.n };
     if (mode === 'simple') b.idea = $('#idea').value || $('#idea').placeholder; else { b.title = $('#title').value; b.lyrics = $('#lyrics').value; }
     $('#make').disabled = true; $('#mk').textContent = 'Sending…';
-    try { const j = await api('songs', { body: b }); me.left = j.left; go('/library'); toast('Your song is on its way! It takes 1–3 minutes.'); }
+    try { const j = await api('songs', { body: b }); me.left = j.left; go('/library'); toast('Your songs are on their way! About 1–3 minutes.'); }
     catch (e) { toast(e.message); $('#make').disabled = false; $('#mk').textContent = ''; }
   };
 }
 
-async function library() {
+async function library(tab = 'mine') {
   if (!me) return login('/library');
-  $('#view').innerHTML = `<h1>My songs</h1><p class="lead">${me.left} of ${me.daily} songs left today.</p><div class="grid" id="g"><p class="empty">Loading…</p></div>`;
+  $('#view').innerHTML = `<h1>Library</h1><p class="lead">${me.left} of ${me.daily} songs left today.</p>
+    <div class="seg"><button data-t="mine" class="${tab === 'mine' ? 'on' : ''}">My songs</button><button data-t="liked" class="${tab === 'liked' ? 'on' : ''}">Liked</button></div><div class="grid" id="g"><p class="empty">Loading…</p></div>`;
+  document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => library(b.dataset.t));
   const draw = async () => {
-    const { songs } = await api('songs'); if (location.pathname !== '/library') return;
-    $('#g').innerHTML = songs.length ? songs.map(card).join('') : `<p class="empty">No songs yet. <a href="/create" data-nav="/create">Make your first one</a>.</p>`; bindCards(songs);
+    const { songs } = await api(tab === 'liked' ? 'liked' : 'songs'); if (location.pathname !== '/library') return;
+    $('#g').innerHTML = grid(songs, tab === 'liked' ? 'Songs you ♥ show up here.' : `No songs yet. <a href="/create" data-nav>Make your first one</a>.`); bindCards(songs);
     clearTimeout(pollT); if (songs.some(s => s.status === 'queued' || s.status === 'making')) pollT = setTimeout(draw, 4000);
   };
   draw();
 }
 
+async function profile(name) {
+  $('#view').innerHTML = '<p class="empty">Loading…</p>';
+  const u = await api('users/' + name);
+  $('#view').innerHTML = `<div class="prof"><div class="avatar" style="--h:${[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % 360}">${esc(name[0].toUpperCase())}</div>
+    <div><h1>@${esc(u.name)}</h1><p class="lead">${u.songs.length} songs · ▶ ${u.plays} plays · ♥ ${u.likes} likes · joined ${new Date(u.since).toLocaleDateString()}</p>
+    ${u.songs.length ? `<button class="btn go" id="pa">▶ Play all</button>` : ''}</div></div><div class="grid">${grid(u.songs, 'No public songs yet.')}</div>`;
+  bindCards(u.songs); if ($('#pa')) $('#pa').onclick = () => play(u.songs[0], u.songs);
+}
+
 async function songPage(id) {
   $('#view').innerHTML = '<p class="empty">Loading…</p>';
   let s; try { s = (await api('songs/' + id)).song; } catch (e) { $('#view').innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
-  const lyr = s.instrumental ? '<p class="tips">Instrumental — no lyrics.</p>' : `<div class="lyrics">${esc(s.lyrics || '').replace(/\[([^\]]+)\]/g, '<span class="tag">[$1]</span>')}</div>`;
-  $('#view').innerHTML = `<div class="songpage"><div><div class="cover">${cover(s, true)}${statusLayer(s)}</div></div>
-    <div><h1>${esc(s.title)}</h1><div>by <b>@${esc(s.owner)}</b>${s.status === 'ready' ? ` · ▶ ${s.plays} plays` : ''}</div>
+  const lines = s.instrumental ? [] : String(s.lyrics || '').split('\n');
+  const lyr = s.instrumental ? '<p class="tips">Instrumental — no lyrics.</p>' : `<div class="lyrics" id="lyr">${lines.map((l, i) => /^\s*\[.*\]\s*$/.test(l) ? `<div class="tag">${esc(l)}</div>` : l.trim() ? `<div class="ln" data-i="${i}">${esc(l)}</div>` : '<div class="gap"></div>').join('')}</div>`;
+  $('#view').innerHTML = `<div class="songpage"><div><div class="cover big">${cover(s, true)}${statusLayer(s)}</div></div>
+    <div><h1>${esc(s.title)}${s.take ? ` <small class="takeb">v${s.take}</small>` : ''}</h1><div class="by">by <a href="/u/${esc(s.owner)}" data-nav>@${esc(s.owner)}</a> · ${ago(s.created)}${s.status === 'ready' ? ` · ▶ ${s.plays} plays` : ''}</div>
       ${s.style ? `<div class="stylechip">${esc(s.style)}</div>` : ''}
-      <div class="row" style="margin:6px 0 18px">${s.status === 'ready' ? `<button class="btn go" id="sp">▶ Play</button><button class="btn" id="lk">${s.liked ? '♥' : '♡'} ${s.likes}</button><button class="btn" id="sh">Share</button><a class="btn" href="/audio/${s.id}.mp3?download" download>Download</a>` : ''}
-        ${s.mine ? `<button class="btn small" id="pubt">${s.public ? 'Public' : 'Private'}</button><button class="btn small" id="del">Delete</button>` : ''}</div>${lyr}</div></div>`;
+      <div class="row actions">${s.status === 'ready' ? `<button class="btn go" id="sp">▶ Play</button><button class="btn" id="lk">${s.liked ? '♥' : '♡'} ${s.likes}</button><button class="btn" id="rmx" title="Make two new takes with the same lyrics and style">🔁 Remix</button><button class="btn" id="sh">Share</button><a class="btn" href="/audio/${s.id}.mp3?download" download>Download</a>` : ''}
+        <button class="btn small" id="reuse">Reuse prompt</button>${s.mine ? `<button class="btn small" id="pubt">${s.public ? '🌍 Public' : '🔒 Private'}</button><button class="btn small" id="ren">Rename</button><button class="btn small" id="del">Delete</button>` : ''}</div>${lyr}</div></div>`;
+  $('#reuse').onclick = () => { sessionStorage.setItem('ss_prefill', JSON.stringify(s.lyrics && !s.instrumental ? { title: s.title, lyrics: s.lyrics, style: s.style } : { idea: s.idea || s.title, style: s.style })); go('/create'); };
   if (s.status === 'ready') {
-    $('#sp').onclick = () => play(s);
-    $('#lk').onclick = async () => { if (!me) return login(location.pathname); const j = await api(`songs/${s.id}/like`, { body: {} }); $('#lk').textContent = `${j.song.liked ? '♥' : '♡'} ${j.song.likes}`; };
+    $('#sp').onclick = () => play(s, [s]);
+    $('#lk').onclick = async () => { if (!me) return login(location.pathname); const j = await api(`songs/${s.id}/like`, { body: {} }); $('#lk').textContent = `${j.song.liked ? '♥' : '♡'} ${j.song.likes}`; if (current && current.id === s.id) { current.liked = j.song.liked; paintLike(); } };
+    $('#rmx').onclick = async () => { if (!me) return login(location.pathname); try { const j = await api('songs', { body: { remixOf: s.id, public: true } }); me.left = j.left; toast('Two new takes are on their way!'); go('/library'); } catch (e) { toast(e.message); } };
     $('#sh').onclick = async () => { const u = location.origin + '/song/' + s.id; try { if (navigator.share) await navigator.share({ title: s.title, url: u }); else { await navigator.clipboard.writeText(u); toast('Link copied'); } } catch (_) {} };
   } else if (s.status !== 'failed') { clearTimeout(pollT); pollT = setTimeout(() => location.pathname === '/song/' + id && songPage(id), 4000); }
   if (s.mine) {
-    $('#pubt').onclick = async () => { const j = await api('songs/' + s.id, { method: 'PATCH', body: { public: !s.public } }); s.public = j.song.public; $('#pubt').textContent = s.public ? 'Public' : 'Private'; };
+    $('#pubt').onclick = async () => { const j = await api('songs/' + s.id, { method: 'PATCH', body: { public: !s.public } }); s.public = j.song.public; $('#pubt').textContent = s.public ? '🌍 Public' : '🔒 Private'; };
+    $('#ren').onclick = async () => { const t = prompt('New title', s.title); if (!t) return; await api('songs/' + s.id, { method: 'PATCH', body: { title: t } }); songPage(s.id); };
     $('#del').onclick = async () => { if (!confirm('Delete this song for good?')) return; await api('songs/' + s.id, { method: 'DELETE' }); go('/library'); };
   }
 }
 
 function login(next = '/') {
-  $('#view').innerHTML = `<div class="auth card"><h1 style="font-size:32px">Join Songsmith</h1><p class="lead">Free: ${(window._daily || 10)} songs a day.</p>
-    <label for="u">Username</label><input id="u" type="text" autocomplete="username" maxlength="24">
+  $('#view').innerHTML = `<div class="auth card"><h1 style="font-size:32px">Join Songsmith</h1><p class="lead">Free: ${(window._daily || 10)} songs a day. No email needed.</p>
+    <form id="af"><label for="u">Username</label><input id="u" type="text" autocomplete="username" maxlength="24">
     <label for="p">Password</label><input id="p" type="password" autocomplete="current-password">
-    <div class="row"><button class="btn go" id="reg">Create account</button><button class="btn" id="lin">Log in</button></div><div class="err" id="err"></div></div>`;
-  const go2 = async path => { try { const j = await api(path, { body: { name: $('#u').value, password: $('#p').value } }); token = j.token; localStorage.setItem('ss_token', token); await loadMe(); go(next); } catch (e) { $('#err').textContent = e.message; } };
-  $('#reg').onclick = () => go2('register'); $('#lin').onclick = () => go2('login');
+    <div class="row"><button class="btn go" id="reg" type="button">Create account</button><button class="btn" id="lin">Log in</button></div><div class="err" id="err"></div></form></div>`;
+  const go2 = async path => { try { const j = await api(path, { body: { name: $('#u').value, password: $('#p').value } }); token = j.token; localStorage.setItem('ss_token', token); await loadMe(); go(next === '/login' ? '/' : next); } catch (e) { $('#err').textContent = e.message; } };
+  $('#reg').onclick = () => go2('register'); $('#af').onsubmit = e => { e.preventDefault(); go2('login'); };
 }
 async function loadMe() {
   me = null; if (token) try { me = await api('me'); window._daily = me.daily; } catch (_) {}
-  $('#who').innerHTML = me ? `Signed in as <b>@${esc(me.name)}</b><br><button id="out">Log out</button>` : `<a href="/login" data-nav="/login">Log in</a>`;
+  $('#who').innerHTML = me ? `<a href="/u/${esc(me.name)}" data-nav>@${esc(me.name)}</a><span class="credits">${me.left}/${me.daily} today</span><button id="out">Log out</button>` : `<a class="btn small" href="/login" data-nav>Log in</a>`;
   if ($('#out')) $('#out').onclick = async () => { try { await api('logout', { body: {} }); } catch (_) {} token = ''; localStorage.removeItem('ss_token'); loadMe(); go('/'); };
 }
 
@@ -141,25 +174,47 @@ function go(p) { history.pushState(null, '', p); route(); }
 function route() {
   clearTimeout(pollT); const p = location.pathname;
   document.querySelectorAll('.side nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === p));
-  const m = p.match(/^\/song\/([\w-]+)/);
-  Promise.resolve().then(() => m ? songPage(m[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/login' ? login() : explore()).catch(e => toast(e.message));
+  const m = p.match(/^\/song\/([\w-]+)/), u = p.match(/^\/u\/([a-z0-9_]{3,24})/);
+  Promise.resolve().then(() => m ? songPage(m[1]) : u ? profile(u[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/login' ? login() : explore()).catch(e => toast(e.message));
+  if (me) api('me').then(j => { me = j; const c = document.querySelector('.credits'); if (c) c.textContent = `${me.left}/${me.daily} today`; }).catch(() => {});
   window.scrollTo(0, 0);
 }
 document.addEventListener('click', e => { const a = e.target.closest('a[data-nav]'); if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); go(a.getAttribute('href')); } });
 window.onpopstate = route;
 
-// ---------- player with a frequency visualiser ----------
+// ---------- player: queue, likes, volume, keyboard, visualiser ----------
 const audio = $('#audio'); let actx, analyser, freq;
-function play(s) {
+function play(s, list) {
   if (!s) return;
+  if (list) queue = list.filter(x => x.status === 'ready');
   if (current && current.id === s.id) { audio.paused ? audio.play() : audio.pause(); return; }
   current = s; audio.src = '/audio/' + s.id + '.mp3'; audio.play().catch(() => {});
-  $('#player').hidden = false; $('#pTitle').textContent = s.title; $('#pBy').textContent = '@' + s.owner; $('#pCover').innerHTML = cover(s, true);
+  $('#player').hidden = false; $('#pTitle').textContent = s.title + (s.take ? ` (v${s.take})` : ''); $('#pBy').textContent = '@' + s.owner; $('#pCover').innerHTML = cover(s, true); paintLike();
+  $('#pTitle').onclick = () => go('/song/' + s.id);
   fetch(`/api/songs/${s.id}/play`, { method: 'POST' });
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: s.title, artist: '@' + s.owner, album: 'Songsmith', artwork: s.cover ? [{ src: s.cover, sizes: '512x512' }] : [] });
   try { if (!actx) { actx = new AudioContext(); const src = actx.createMediaElementSource(audio); analyser = actx.createAnalyser(); analyser.fftSize = 128; freq = new Uint8Array(analyser.frequencyBinCount); src.connect(analyser); analyser.connect(actx.destination); } actx.resume(); } catch (_) {}
 }
+const step = d => { if (!current || !queue.length) return; const i = queue.findIndex(x => x.id === current.id); const n = queue[(i + d + queue.length) % queue.length]; if (n && n.id !== current.id) play(n); else { audio.currentTime = 0; audio.play(); } };
+function paintLike() { $('#pLike').textContent = current && current.liked ? '♥' : '♡'; }
+$('#pLike').onclick = async () => { if (!current) return; if (!me) return login(location.pathname); const j = await api(`songs/${current.id}/like`, { body: {} }); current.liked = j.song.liked; paintLike(); };
+$('#pPrev').onclick = () => audio.currentTime > 3 ? (audio.currentTime = 0) : step(-1);
+$('#pNext').onclick = () => step(1);
+audio.onended = () => step(1);
+$('#pVol').oninput = e => { audio.volume = +e.target.value; localStorage.setItem('ss_vol', e.target.value); };
+audio.volume = +(localStorage.getItem('ss_vol') || 1); $('#pVol').value = audio.volume;
+if ('mediaSession' in navigator) { navigator.mediaSession.setActionHandler('nexttrack', () => step(1)); navigator.mediaSession.setActionHandler('previoustrack', () => step(-1)); }
+document.addEventListener('keydown', e => { if (e.code === 'Space' && current && !/INPUT|TEXTAREA|BUTTON/.test(document.activeElement.tagName)) { e.preventDefault(); audio.paused ? audio.play() : audio.pause(); } });
 audio.onplay = audio.onpause = () => { $('#pPlay').textContent = audio.paused ? '▶' : '❚❚'; document.querySelectorAll('.song').forEach(el => el.classList.toggle('playing', !!current && el.dataset.id === current.id && !audio.paused)); };
-audio.ontimeupdate = () => { $('#pNow').textContent = fmtT(audio.currentTime); $('#pDur').textContent = fmtT(audio.duration); $('#pFill').style.width = (100 * audio.currentTime / (audio.duration || 1)) + '%'; };
+audio.ontimeupdate = () => {
+  $('#pNow').textContent = fmtT(audio.currentTime); $('#pDur').textContent = fmtT(audio.duration); $('#pFill').style.width = (100 * audio.currentTime / (audio.duration || 1)) + '%';
+  // lyrics follow the music: the line at the same point through the song lights up
+  const box = document.getElementById('lyr'); if (!box || !current || location.pathname !== '/song/' + current.id) return;
+  const ls = [...box.querySelectorAll('.ln')]; if (!ls.length || !audio.duration) return;
+  const k = Math.min(ls.length - 1, Math.floor(ls.length * Math.max(0, (audio.currentTime - audio.duration * .06)) / (audio.duration * .88)));
+  ls.forEach((l, i) => l.classList.toggle('now', i === k)); const el = ls[k]; if (el && !box._hover) box.scrollTo({ top: el.offsetTop - box.clientHeight / 2, behavior: 'smooth' });
+};
+document.addEventListener('mouseover', e => { const b = document.getElementById('lyr'); if (b) b._hover = b.contains(e.target); });
 $('#pPlay').onclick = () => current && (audio.paused ? audio.play() : audio.pause());
 $('#pTrack').onclick = e => { const r = e.currentTarget.getBoundingClientRect(); if (audio.duration) audio.currentTime = audio.duration * (e.clientX - r.left) / r.width; };
 (function viz() {
@@ -167,7 +222,7 @@ $('#pTrack').onclick = e => { const r = e.currentTarget.getBoundingClientRect();
   const draw = () => {
     requestAnimationFrame(draw); if ($('#player').hidden) return;
     const w = c.width = c.clientWidth * devicePixelRatio, h = c.height = c.clientHeight * devicePixelRatio; g.clearRect(0, 0, w, h);
-    const n = 48, bw = w / n, pos = audio.currentTime / (audio.duration || 1);
+    const n = 64, bw = w / n, pos = audio.currentTime / (audio.duration || 1);
     if (analyser && !audio.paused) analyser.getByteFrequencyData(freq);
     for (let i = 0; i < n; i++) {
       const v = analyser && freq ? freq[Math.floor(i / n * freq.length * .8)] / 255 : .2, bh = Math.max(2, v * h * .9);

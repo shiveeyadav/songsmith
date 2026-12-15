@@ -2,8 +2,9 @@
 // Zero dependencies: Node 18+ (built-in fetch). Data in DATA_DIR (db.json + audio files).
 //
 // Music engines (the first one configured is used):
-//   MINIMAX_API_KEY  -> MiniMax Music (music-3.0 by default, set MINIMAX_MUSIC_MODEL to change)
-//   FAL_KEY          -> fal.ai (fal-ai/ace-step by default, open-source ACE-Step; FAL_MUSIC_MODEL to change)
+//   FAL_KEY          -> fal.ai: MiniMax Music v2 by default ($0.03/song); FAL_MUSIC_MODEL=fal-ai/ace-step for the open ACE-Step model
+//                       (also makes AI album covers with FAL_IMAGE_MODEL, default flux/schnell)
+//   MINIMAX_API_KEY  -> MiniMax's own Music API (music-3.0; MINIMAX_MUSIC_MODEL to change). Also writes the lyrics.
 //   ACESTEP_URL      -> your own ACE-Step 1.5 API server (free open model on a GPU box / RunPod pod)
 // Lyrics: MiniMax chat model when MINIMAX_API_KEY is set, otherwise a built-in song-writer.
 // DAILY_SONGS (default 10) limits songs per user per day to keep costs under control.
@@ -11,19 +12,20 @@ const http = require('http'), crypto = require('crypto'), fs = require('fs'), pa
 
 const PORT = process.env.PORT || 3000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
-const AUDIO_DIR = path.join(DATA_DIR, 'audio');
+const AUDIO_DIR = path.join(DATA_DIR, 'audio'), COVER_DIR = path.join(DATA_DIR, 'covers');
 const PUB = path.join(__dirname, 'public');
-fs.mkdirSync(AUDIO_DIR, { recursive: true });
+fs.mkdirSync(AUDIO_DIR, { recursive: true }); fs.mkdirSync(COVER_DIR, { recursive: true });
 const MM_KEY = process.env.MINIMAX_API_KEY || '';
 const MM_BASE = (process.env.MINIMAX_BASE_URL || 'https://api.minimax.io/v1').replace(/\/$/, '');
 const MM_CHAT = process.env.MINIMAX_MODEL || 'MiniMax-M3';
 const MM_MUSIC = process.env.MINIMAX_MUSIC_MODEL || 'music-3.0';
 const FAL_KEY = process.env.FAL_KEY || '';
-const FAL_MODEL = process.env.FAL_MUSIC_MODEL || 'fal-ai/ace-step';
+const FAL_MODEL = process.env.FAL_MUSIC_MODEL || 'fal-ai/minimax-music/v2';
+const FAL_IMAGE = process.env.FAL_IMAGE_MODEL || 'fal-ai/flux/schnell'; // album covers (about $0.003 each)
 const ACE_URL = (process.env.ACESTEP_URL || '').replace(/\/$/, '');
 const DAILY = +(process.env.DAILY_SONGS || 10);
 // DEMO_MUSIC=1 (tests only) makes a short tone instead of calling a real engine
-const ENGINE = MM_KEY ? 'minimax' : FAL_KEY ? 'fal' : ACE_URL ? 'acestep' : process.env.DEMO_MUSIC ? 'demo' : null;
+const ENGINE = process.env.MUSIC_ENGINE || (FAL_KEY ? 'fal' : MM_KEY ? 'minimax' : ACE_URL ? 'acestep' : process.env.DEMO_MUSIC ? 'demo' : null); // MUSIC_ENGINE=minimax|fal|acestep forces one
 
 // ---------- storage ----------
 const DB_FILE = path.join(DATA_DIR, 'db.json');
@@ -90,7 +92,8 @@ async function makeMusic(song, file) {
     throw lastErr;
   }
   if (ENGINE === 'fal') {
-    const input = /ace-step/.test(FAL_MODEL) ? { tags: song.style, lyrics: song.instrumental ? '[inst]' : song.lyrics, duration: 120 } : { prompt: song.style, lyrics_prompt: song.instrumental ? '[instrumental]' : song.lyrics };
+    const style = (song.style || 'pop').slice(0, 300).padEnd(10, ' ');
+    const input = /ace-step/.test(FAL_MODEL) ? { tags: style, lyrics: song.instrumental ? '[inst]' : song.lyrics, duration: song.length || 150 } : { prompt: style, lyrics_prompt: song.instrumental ? '[Intro]\n[Instrumental]\n[Outro]' : song.lyrics.slice(0, 3000) };
     const r = await fetch('https://fal.run/' + FAL_MODEL, { method: 'POST', headers: { Authorization: 'Key ' + FAL_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
     const j = await r.json().catch(() => ({}));
     const url = j.audio && (j.audio.url || j.audio);
@@ -120,6 +123,14 @@ async function makeMusic(song, file) {
   throw new Error('No music engine is set up on the server yet.');
 }
 
+// AI album cover for a song group (fal flux); returns the file name or null
+const groupWork = {}, coverWork = {};
+async function makeCover(s) {
+  const r = await fetch('https://fal.run/' + FAL_IMAGE, { method: 'POST', headers: { Authorization: 'Key ' + FAL_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt: `Album cover art for a ${s.style || 'pop'} song called "${s.title}". Bold, artistic, striking colours, painterly, no text, no letters, no words.`, image_size: 'square', num_images: 1 }) });
+  const j = await r.json().catch(() => ({})); const u = j.images && j.images[0] && j.images[0].url; if (!u) throw new Error('no image');
+  const name = s.group + '.jpg'; await grab(u, path.join(COVER_DIR, name)); return name;
+}
 // one song at a time per engine call; a small queue keeps the server calm
 const queue = []; let running = 0;
 function enqueue(song) { queue.push(song.id); pump(); }
@@ -130,7 +141,12 @@ async function pump() {
     (async () => {
       s.status = 'making'; s.startedAt = Date.now(); save();
       try {
-        if (s.needsLyrics) { const w = await writeSong(s.idea, s.style); s.title = s.title || w.title; s.style = s.style || w.style; if (!s.instrumental) s.lyrics = w.lyrics; s.needsLyrics = false; save(); }
+        if (s.needsLyrics) {
+          // both versions of one request share the same lyrics, written once
+          const w = await (groupWork[s.group] = groupWork[s.group] || writeSong(s.idea, s.style));
+          s.title = s.title || w.title; s.style = [s.style || w.style, s.extra].filter(Boolean).join(', ').slice(0, 300); if (!s.instrumental) s.lyrics = w.lyrics; s.needsLyrics = false; save();
+        }
+        if (FAL_KEY && !s.cover) { s.cover = await (coverWork[s.group] = coverWork[s.group] || makeCover(s).catch(e => { console.error('cover', e.message); return null; })); save(); }
         const r = await makeMusic(s, path.join(AUDIO_DIR, s.id + '.mp3'));
         s.status = 'ready'; s.duration = r.duration; s.engine = r.engine; s.readyAt = Date.now();
       } catch (e) { s.status = 'failed'; s.error = String(e.message || e).slice(0, 300); console.error('song', s.id, s.error); }
@@ -147,7 +163,7 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const userOf = req => { const t = (req.headers.authorization || '').replace(/^Bearer /, ''); const u = db.sessions[t]; return u && db.users[u] ? db.users[u] : null; };
 const pub = (s, me) => ({ id: s.id, title: s.title || 'Writing your song…', style: s.style, lyrics: s.lyrics, instrumental: !!s.instrumental, status: s.status, error: s.status === 'failed' ? s.error : undefined,
-  owner: s.owner, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine });
+  owner: s.owner, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine, cover: s.cover ? '/cover/' + s.cover : null, take: s.take, group: s.group, idea: s.idea });
 const usedToday = u => (u.day === today() ? u.made : 0);
 const rate = new Map(); // login attempts per IP
 async function body(req) { let n = 0; const chunks = []; for await (const c of req) { n += c.length; if (n > 64e3) throw new Error('too big'); chunks.push(c); } try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; } }
@@ -158,7 +174,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (p.startsWith('/api/')) {
       const me = userOf(req), b = req.method === 'POST' || req.method === 'PATCH' ? await body(req) : {};
-      if (p === '/api/health') return send(res, 200, { ok: true, engine: ENGINE, lyricsAI: !!MM_KEY, daily: DAILY });
+      if (p === '/api/health') return send(res, 200, { ok: true, engine: ENGINE, model: ENGINE === 'fal' ? FAL_MODEL : ENGINE === 'minimax' ? MM_MUSIC : null, lyricsAI: !!MM_KEY, covers: !!FAL_KEY, daily: DAILY });
       if (p === '/api/register' || p === '/api/login') {
         const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress, r0 = rate.get(ip) || []; const recent = r0.filter(t => Date.now() - t < 6e5);
         if (recent.length > 20) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' }); recent.push(Date.now()); rate.set(ip, recent);
@@ -172,14 +188,19 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/explore') {
         const sort = url.searchParams.get('sort') === 'top' ? 'top' : 'new';
-        let list = Object.values(db.songs).filter(s => s.status === 'ready' && s.public !== false);
+        const q = clean(url.searchParams.get('q'), 60).toLowerCase();
+        let list = Object.values(db.songs).filter(s => s.status === 'ready' && s.public !== false && (!q || `${s.title} ${s.style} ${s.owner}`.toLowerCase().includes(q)));
         list.sort(sort === 'top' ? (a, b) => ((b.likes || []).length * 3 + (b.plays || 0)) - ((a.likes || []).length * 3 + (a.plays || 0)) : (a, b) => b.created - a.created);
         return send(res, 200, { songs: list.slice(0, 60).map(s => pub(s, me)) });
       }
       const sm = p.match(/^\/api\/songs\/([\w-]+)(?:\/(like|play))?$/);
       if (sm && req.method === 'GET') { const s = db.songs[sm[1]]; if (!s || (s.public === false && (!me || me.name !== s.owner))) return send(res, 404, { error: 'Song not found' }); return send(res, 200, { song: pub(s, me) }); }
       if (sm && sm[2] === 'play' && req.method === 'POST') { const s = db.songs[sm[1]]; if (s) { s.plays = (s.plays || 0) + 1; save(); } return send(res, 200, { ok: true }); }
+      const um = p.match(/^\/api\/users\/([a-z0-9_]{3,24})$/);
+      if (um) { if (!db.users[um[1]]) return send(res, 404, { error: 'No such user' }); const list = Object.values(db.songs).filter(s => s.owner === um[1] && s.status === 'ready' && s.public !== false).sort((a, b) => b.created - a.created);
+        return send(res, 200, { name: um[1], since: db.users[um[1]].created, plays: list.reduce((n, s) => n + (s.plays || 0), 0), likes: list.reduce((n, s) => n + (s.likes || []).length, 0), songs: list.map(s => pub(s, me)) }); }
       if (!me) return send(res, 401, { error: 'Please log in.' });
+      if (p === '/api/liked') return send(res, 200, { songs: Object.values(db.songs).filter(s => (s.likes || []).includes(me.name) && s.status === 'ready').sort((a, b) => b.created - a.created).map(s => pub(s, me)) });
       if (p === '/api/me') return send(res, 200, { name: me.name, left: Math.max(0, DAILY - usedToday(me)), daily: DAILY, engine: ENGINE });
       if (p === '/api/logout') { delete db.sessions[(req.headers.authorization || '').slice(7)]; save(); return send(res, 200, { ok: true }); }
       if (p === '/api/lyrics' && req.method === 'POST') {
@@ -189,21 +210,34 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/songs' && req.method === 'GET') return send(res, 200, { songs: Object.values(db.songs).filter(s => s.owner === me.name).sort((a, b) => b.created - a.created).map(s => pub(s, me)) });
       if (p === '/api/songs' && req.method === 'POST') {
         if (!ENGINE) return send(res, 503, { error: 'Music engine not set up yet. The admin needs to add a MiniMax, fal or ACE-Step key on the server.' });
-        if (usedToday(me) >= DAILY) return send(res, 429, { error: `You've made ${DAILY} songs today. Come back tomorrow!` });
+        // remix: a new take of an existing song (same lyrics and style)
+        if (b.remixOf) { const o = db.songs[b.remixOf]; if (!o || (o.public === false && o.owner !== me.name)) return send(res, 404, { error: 'Song not found' }); Object.assign(b, { mode: 'custom', title: o.title, style: o.style, lyrics: o.lyrics, instrumental: o.instrumental }); }
+        const versions = b.versions === 1 ? 1 : 2; // like Suno, each create gives two takes to pick from
+        if (usedToday(me) + versions > DAILY) return send(res, 429, { error: usedToday(me) >= DAILY ? `You've made ${DAILY} songs today. Come back tomorrow!` : 'Only 1 song left today: switch to 1 version.' });
         const custom = b.mode === 'custom', instrumental = !!b.instrumental;
-        const s = { id: id(8), owner: me.name, created: Date.now(), status: 'queued', public: b.public !== false, hue: Math.floor(Math.random() * 360),
-          idea: clean(b.idea, 500), title: clean(b.title, 80), style: clean(b.style, 300), lyrics: clean(b.lyrics, 3000), instrumental, plays: 0, likes: [] };
-        if (custom) { if (!s.style) return send(res, 400, { error: 'Add a style (for example: indie pop, dreamy, female vocals).' }); if (!instrumental && s.lyrics.length < 10) return send(res, 400, { error: 'Add some lyrics, or switch on Instrumental.' }); s.title = s.title || 'Untitled'; }
-        else { if (!s.idea) return send(res, 400, { error: 'Describe the song you want.' }); s.needsLyrics = true; s.style = ''; }
-        if (me.day !== today()) { me.day = today(); me.made = 0; } me.made++;
-        db.songs[s.id] = s; save(); enqueue(s);
-        return send(res, 200, { song: pub(s, me), left: Math.max(0, DAILY - me.made) });
+        // advanced options become part of the style prompt
+        const extras = [], ex = clean(b.exclude, 100);
+        if (b.vocal === 'female' || b.vocal === 'male') extras.push(b.vocal + ' vocals');
+        if (ex) extras.push('no ' + ex.split(/\s*,\s*/).filter(Boolean).join(', no '));
+        const extra = extras.join(', '), userStyle = clean(b.style, 300);
+        const style = b.mode === 'custom' ? [userStyle, extra].filter(Boolean).join(', ') : userStyle;
+        const base = { owner: me.name, created: Date.now(), status: 'queued', public: b.public !== false, group: id(6), hue: Math.floor(Math.random() * 360),
+          idea: clean(b.idea, 500), title: clean(b.title, 80), style: style.slice(0, 300), extra: b.mode === 'custom' ? '' : extra, lyrics: clean(b.lyrics, 3000), instrumental, plays: 0, remixOf: b.remixOf || undefined };
+        if (custom) { if (!base.style) return send(res, 400, { error: 'Add a style (for example: indie pop, dreamy, female vocals).' }); if (!instrumental && base.lyrics.length < 10) return send(res, 400, { error: 'Add some lyrics, or switch on Instrumental.' }); base.title = base.title || 'Untitled'; }
+        else { if (!base.idea) return send(res, 400, { error: 'Describe the song you want.' }); base.needsLyrics = true; }
+        if (me.day !== today()) { me.day = today(); me.made = 0; } me.made += versions;
+        const made = [];
+        for (let v = 0; v < versions; v++) { const s = { ...base, id: id(8), take: versions > 1 ? v + 1 : undefined, likes: [], hue: (base.hue + v * 47) % 360 }; db.songs[s.id] = s; made.push(s); }
+        save(); made.forEach(enqueue);
+        return send(res, 200, { songs: made.map(s => pub(s, me)), left: Math.max(0, DAILY - me.made) });
       }
       if (sm && sm[2] === 'like' && req.method === 'POST') { const s = db.songs[sm[1]]; if (!s) return send(res, 404, { error: 'Song not found' }); s.likes = s.likes || []; const i = s.likes.indexOf(me.name); i < 0 ? s.likes.push(me.name) : s.likes.splice(i, 1); save(); return send(res, 200, { song: pub(s, me) }); }
       if (sm && req.method === 'PATCH') { const s = db.songs[sm[1]]; if (!s || s.owner !== me.name) return send(res, 404, { error: 'Song not found' }); if ('title' in b) s.title = clean(b.title, 80) || s.title; if ('public' in b) s.public = !!b.public; save(); return send(res, 200, { song: pub(s, me) }); }
       if (sm && req.method === 'DELETE') { const s = db.songs[sm[1]]; if (!s || s.owner !== me.name) return send(res, 404, { error: 'Song not found' }); delete db.songs[s.id]; fs.rm(path.join(AUDIO_DIR, s.id + '.mp3'), () => {}); save(); return send(res, 200, { ok: true }); }
       return send(res, 404, { error: 'Not found' });
     }
+    const cm = p.match(/^\/cover\/([\w-]+\.jpg)$/);
+    if (cm) { const f = path.join(COVER_DIR, cm[1]); if (!fs.existsSync(f)) { res.writeHead(404); return res.end(); } res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=604800' }); return fs.createReadStream(f).pipe(res); }
     // audio with range support so the player can seek
     const am = p.match(/^\/audio\/([\w-]+)\.mp3$/);
     if (am) {
