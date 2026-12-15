@@ -112,7 +112,8 @@ function create(mode) {
         <textarea id="lyrics" rows="11" maxlength="3000" placeholder="[Verse]\n…\n\n[Chorus]\n…">${esc(v.lyrics || '')}</textarea>
         <div class="row tight"><input id="about" type="text" maxlength="300" placeholder="No lyrics yet? Say what it's about…" style="flex:1"><button class="btn small" id="write" type="button">✍️ Write lyrics</button></div>`}
       <label for="style">Style of music <small>${mode === 'simple' ? 'optional' : 'genre, mood, instruments'}</small></label>
-      <input id="style" type="text" maxlength="250" placeholder="e.g. dreamy indie pop, 100 bpm" value="${esc(v.style || '')}">
+      <div class="row tight"><input id="style" type="text" maxlength="250" placeholder="e.g. dreamy indie pop, 100 bpm" value="${esc(v.style || '')}" style="flex:1"><button class="btn small" id="wand" type="button" title="Make the style richer">✨ Enhance</button></div>
+      <div id="pz" class="personas"></div>
       <div class="chips">${STYLE_CHIPS.map(c => `<button type="button" data-chip="${c}">${c}</button>`).join('')}</div>
       <details class="adv"><summary>More options</summary>
         <label>Vocals</label><div class="seg" id="vocal"><button type="button" data-v="" class="on">Auto</button><button type="button" data-v="female">Female</button><button type="button" data-v="male">Male</button></div>
@@ -133,6 +134,12 @@ function create(mode) {
   document.querySelectorAll('[data-chip]').forEach(b => b.onclick = () => { const s = $('#style'); s.value = (s.value ? s.value.replace(/,\s*$/, '') + ', ' : '') + b.dataset.chip; });
   const segPick = sel => document.querySelectorAll(sel + ' button').forEach(b => b.onclick = () => { document.querySelectorAll(sel + ' button').forEach(x => x.classList.toggle('on', x === b)); });
   segPick('#vocal'); segPick('#vers');
+  $('#wand').onclick = async () => { const w = $('#wand'); w.disabled = true; w.textContent = '✨ …';
+    try { const j = await api('style-boost', { body: { style: $('#style').value, idea: ($('#idea') || $('#about') || {}).value || '' } }); $('#style').value = j.style; } catch (e) { toast(e.message); } finally { w.disabled = false; w.textContent = '✨ Enhance'; } };
+  api('personas').then(({ personas }) => { if (!personas.length || !$('#pz')) return;
+    $('#pz').innerHTML = `<small>Your personas</small><div class="chips">${personas.map(p => `<button type="button" class="pzchip" data-pz="${p.id}" title="${esc(p.style)}"><i style="--h:${p.hue ?? 200}">${p.cover ? `<img src="${p.cover}" alt="">` : ''}</i>${esc(p.name)}</button>`).join('')}</div>`;
+    document.querySelectorAll('[data-pz]').forEach(b => b.onclick = () => { const p = personas.find(x => x.id === b.dataset.pz); $('#style').value = p.style; document.querySelectorAll('[data-pz]').forEach(x => x.classList.toggle('on', x === b)); toast(`Using ${p.name}'s sound`); });
+  }).catch(() => {});
   if ($('#write')) $('#write').onclick = async () => {
     const idea = $('#about').value.trim() || $('#title').value.trim(); if (!idea) return toast('Say what the song is about first.');
     $('#write').disabled = true; $('#write').textContent = 'Writing…';
@@ -182,9 +189,9 @@ async function songPage(id) {
   const lines = s.instrumental ? [] : String(s.lyrics || '').split('\n');
   const lyr = s.instrumental ? '<p class="tips">Instrumental — no lyrics.</p>' : `<div class="lyrics" id="lyr">${lines.map((l, i) => /^\s*\[.*\]\s*$/.test(l) ? `<div class="tag">${esc(l)}</div>` : l.trim() ? `<div class="ln" data-i="${i}">${esc(l)}</div>` : '<div class="gap"></div>').join('')}</div>`;
   $('#view').innerHTML = `<div class="songpage"><div><div class="cover big">${cover(s, true)}${statusLayer(s)}</div></div>
-    <div><h1>${esc(s.title)}${s.take ? ` <small class="takeb">v${s.take}</small>` : ''}</h1><div class="by">by <a href="/u/${esc(s.owner)}" data-nav>@${esc(s.owner)}</a> · ${ago(s.created)}${s.status === 'ready' ? ` · ▶ ${s.plays} plays` : ''}</div>
+    <div><h1>${esc(s.title)}${s.take ? ` <small class="takeb">v${s.take}</small>` : ''}</h1><div class="by">by <a href="/u/${esc(s.owner)}" data-nav>@${esc(s.owner)}</a>${s.coverOf ? ` · cover of <a href="/song/${s.coverOf}" data-nav>${esc(s.coverOfTitle || 'a song')}</a>` : ''} · ${ago(s.created)}${s.status === 'ready' ? ` · ▶ ${s.plays} plays` : ''}</div>
       ${s.style ? `<div class="stylechip">${esc(s.style)}</div>` : ''}
-      <div class="row actions">${s.status === 'ready' ? `<button class="btn go" id="sp">▶ Play</button><button class="btn" id="lk">${s.liked ? '♥' : '♡'} ${s.likes}</button><button class="btn" id="rmx" title="Make two new takes with the same lyrics and style">🔁 Remix</button><button class="btn" id="apl">＋ Playlist</button><button class="btn" id="sh">Share</button><a class="btn" href="/audio/${s.id}.mp3?download" download>Download</a>` : ''}
+      <div class="row actions">${s.status === 'ready' ? `<button class="btn go" id="sp">▶ Play</button><button class="btn" id="lk">${s.liked ? '♥' : '♡'} ${s.likes}</button><button class="btn" id="rmx" title="Make two new takes with the same lyrics and style">🔁 Remix</button><button class="btn" id="cov" title="Same lyrics in a new style">🎨 Cover</button><button class="btn" id="mkpz" title="Save this song's sound to reuse">👤 Persona</button><button class="btn" id="apl">＋ Playlist</button><button class="btn" id="sh">Share</button><a class="btn" href="/audio/${s.id}.mp3?download" download>Download</a>` : ''}
         <button class="btn small" id="reuse">Reuse prompt</button>${s.mine ? `<button class="btn small" id="pubt">${s.public ? '🌍 Public' : '🔒 Private'}</button><button class="btn small" id="ren">Rename</button><button class="btn small" id="del">Delete</button>` : ''}</div>${lyr}<div id="cmts" class="cmts"></div></div></div>`;
   if (s.status === 'ready') comments(s);
   $('#reuse').onclick = () => { sessionStorage.setItem('ss_prefill', JSON.stringify(s.lyrics && !s.instrumental ? { title: s.title, lyrics: s.lyrics, style: s.style } : { idea: s.idea || s.title, style: s.style })); go('/create'); };
@@ -193,6 +200,12 @@ async function songPage(id) {
     $('#lk').onclick = async () => { if (!me) return login(location.pathname); const j = await api(`songs/${s.id}/like`, { body: {} }); $('#lk').textContent = `${j.song.liked ? '♥' : '♡'} ${j.song.likes}`; if (current && current.id === s.id) { current.liked = j.song.liked; paintLike(); } };
     $('#rmx').onclick = async () => { if (!me) return login(location.pathname); try { const j = await api('songs', { body: { remixOf: s.id, public: true } }); me.left = j.left; toast('Two new takes are on their way!'); go('/library'); } catch (e) { toast(e.message); } };
     $('#apl').onclick = () => addToPlaylist(s);
+    $('#cov').onclick = () => { if (!me) return login(location.pathname);
+      const m = sheet(`<h3>Cover “${esc(s.title)}”</h3><p class="tips">Same lyrics, a brand-new sound. Makes 2 versions.</p><input id="cvs" type="text" maxlength="250" placeholder="e.g. acoustic folk, female vocals, warm" style="width:100%"><div class="chips">${STYLE_CHIPS.slice(0, 12).map(c => `<button type="button" data-cc="${c}">${c}</button>`).join('')}</div><div class="row"><button class="btn go" id="cvGo">🎨 Make cover</button></div>`);
+      m.querySelectorAll('[data-cc]').forEach(b => b.onclick = () => { const i = $('#cvs'); i.value = (i.value ? i.value.replace(/,\s*$/, '') + ', ' : '') + b.dataset.cc; });
+      $('#cvGo').onclick = async () => { const st = $('#cvs').value.trim(); if (!st) return toast('Pick a new style.'); try { const j = await api('songs', { body: { remixOf: s.id, coverStyle: st, public: true } }); me.left = j.left; m.hidden = true; toast('Your cover is on its way!'); go('/library'); } catch (e) { toast(e.message); } };
+    };
+    $('#mkpz').onclick = async () => { if (!me) return login(location.pathname); const n = prompt('Name this persona (its sound and style get saved for new songs)', s.title); if (!n) return; try { await api('personas', { body: { song: s.id, name: n } }); toast('Persona saved. Find it on the Create page.'); } catch (e) { toast(e.message); } };
     $('#sh').onclick = async () => { const u = location.origin + '/song/' + s.id; try { if (navigator.share) await navigator.share({ title: s.title, url: u }); else { await navigator.clipboard.writeText(u); toast('Link copied'); } } catch (_) {} };
   } else if (s.status !== 'failed') { clearTimeout(pollT); pollT = setTimeout(() => location.pathname === '/song/' + id && songPage(id), 4000); }
   if (s.mine) {

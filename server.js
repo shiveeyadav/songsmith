@@ -181,7 +181,7 @@ db.comments = db.comments || []; db.playlists = db.playlists || {};
 const plPub = (pl, me) => ({ id: pl.id, name: pl.name, owner: pl.owner, public: pl.public !== false, mine: !!(me && me.name === pl.owner), created: pl.created, count: pl.songs.length,
   cover: (pl.songs.map(i => db.songs[i]).find(x => x && x.cover) || {}).cover ? '/cover/' + pl.songs.map(i => db.songs[i]).find(x => x && x.cover).cover : null, hue: (db.songs[pl.songs[0]] || {}).hue });
 const pub = (s, me) => ({ id: s.id, title: s.title || 'Writing your song…', style: s.style, lyrics: s.lyrics, instrumental: !!s.instrumental, status: s.status, error: s.status === 'failed' ? s.error : undefined,
-  owner: s.owner, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine, cover: s.cover ? '/cover/' + s.cover : null, comments: db.comments.filter(c => c.song === s.id).length, take: s.take, group: s.group, idea: s.idea });
+  owner: s.owner, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine, cover: s.cover ? '/cover/' + s.cover : null, comments: db.comments.filter(c => c.song === s.id).length, take: s.take, group: s.group, idea: s.idea, remixOf: s.remixOf, coverOf: s.coverOf, coverOfTitle: s.coverOf && db.songs[s.coverOf] ? db.songs[s.coverOf].title : undefined });
 const usedToday = u => (u.day === today() ? u.made : 0);
 const rate = new Map(); // login attempts per IP
 async function body(req) { let n = 0; const chunks = []; for await (const c of req) { n += c.length; if (n > 64e3) throw new Error('too big'); chunks.push(c); } try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; } }
@@ -235,7 +235,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/songs' && req.method === 'POST') {
         if (!ENGINE) return send(res, 503, { error: 'Music engine not set up yet. The admin needs to add a MiniMax, fal or ACE-Step key on the server.' });
         // remix: a new take of an existing song (same lyrics and style)
-        if (b.remixOf) { const o = db.songs[b.remixOf]; if (!o || (o.public === false && o.owner !== me.name)) return send(res, 404, { error: 'Song not found' }); Object.assign(b, { mode: 'custom', title: o.title, style: o.style, lyrics: o.lyrics, instrumental: o.instrumental }); }
+        if (b.remixOf) { const o = db.songs[b.remixOf]; if (!o || (o.public === false && o.owner !== me.name)) return send(res, 404, { error: 'Song not found' }); const newStyle = clean(b.coverStyle, 250); Object.assign(b, { mode: 'custom', title: o.title, style: newStyle || o.style, lyrics: o.lyrics, instrumental: o.instrumental }); }
         const versions = b.versions === 1 ? 1 : 2; // like Suno, each create gives two takes to pick from
         if (usedToday(me) + versions > DAILY) return send(res, 429, { error: usedToday(me) >= DAILY ? `You've made ${DAILY} songs today. Come back tomorrow!` : 'Only 1 song left today: switch to 1 version.' });
         const custom = b.mode === 'custom', instrumental = !!b.instrumental;
@@ -246,7 +246,7 @@ const server = http.createServer(async (req, res) => {
         const extra = extras.join(', '), userStyle = clean(b.style, 300);
         const style = b.mode === 'custom' ? [userStyle, extra].filter(Boolean).join(', ') : userStyle;
         const base = { owner: me.name, created: Date.now(), status: 'queued', public: b.public !== false, group: id(6), hue: Math.floor(Math.random() * 360),
-          idea: clean(b.idea, 500), title: clean(b.title, 80), style: style.slice(0, 300), extra: b.mode === 'custom' ? '' : extra, lyrics: clean(b.lyrics, 3000), instrumental, plays: 0, remixOf: b.remixOf || undefined };
+          idea: clean(b.idea, 500), title: clean(b.title, 80), style: style.slice(0, 300), extra: b.mode === 'custom' ? '' : extra, lyrics: clean(b.lyrics, 3000), instrumental, plays: 0, remixOf: b.remixOf || undefined, coverOf: b.remixOf && clean(b.coverStyle, 250) ? b.remixOf : undefined };
         if (custom) { if (!base.style) return send(res, 400, { error: 'Add a style (for example: indie pop, dreamy, female vocals).' }); if (!instrumental && base.lyrics.length < 10) return send(res, 400, { error: 'Add some lyrics, or switch on Instrumental.' }); base.title = base.title || 'Untitled'; }
         else { if (!base.idea) return send(res, 400, { error: 'Describe the song you want.' }); base.needsLyrics = true; }
         if (me.day !== today()) { me.day = today(); me.made = 0; } me.made += versions;
@@ -257,6 +257,26 @@ const server = http.createServer(async (req, res) => {
       }
       if (sm && sm[2] === 'like' && req.method === 'POST') { const s = db.songs[sm[1]]; if (!s) return send(res, 404, { error: 'Song not found' }); s.likes = s.likes || []; const i = s.likes.indexOf(me.name); i < 0 ? s.likes.push(me.name) : s.likes.splice(i, 1); save(); return send(res, 200, { song: pub(s, me) }); }
       if (sm && req.method === 'PATCH') { const s = db.songs[sm[1]]; if (!s || s.owner !== me.name) return send(res, 404, { error: 'Song not found' }); if ('title' in b) s.title = clean(b.title, 80) || s.title; if ('public' in b) s.public = !!b.public; save(); return send(res, 200, { song: pub(s, me) }); }
+      if (p === '/api/personas' && req.method === 'GET') return send(res, 200, { personas: me.personas || [] });
+      if (p === '/api/personas' && req.method === 'POST') {
+        const sg = db.songs[b.song]; if (!sg || (sg.owner !== me.name && sg.public === false)) return send(res, 404, { error: 'Song not found' });
+        const name = clean(b.name, 40); if (!name) return send(res, 400, { error: 'Name your persona.' }); me.personas = me.personas || [];
+        if (me.personas.length >= 30) return send(res, 400, { error: 'You have 30 personas already.' });
+        const pz = { id: id(6), name, style: (sg.style || '').slice(0, 250), from: sg.id, fromTitle: sg.title, cover: sg.cover ? '/cover/' + sg.cover : null, hue: sg.hue, created: Date.now() };
+        me.personas.unshift(pz); save(); return send(res, 200, { persona: pz });
+      }
+      const pzm = p.match(/^\/api\/personas\/([\w-]+)$/);
+      if (pzm && req.method === 'DELETE') { me.personas = (me.personas || []).filter(x => x.id !== pzm[1]); save(); return send(res, 200, { ok: true }); }
+      if (p === '/api/style-boost' && req.method === 'POST') {
+        const st = clean(b.style, 250), idea = clean(b.idea, 400); if (!st && !idea) return send(res, 400, { error: 'Type a few style words or a song idea first.' });
+        const bump = [st, 'polished modern production', 'catchy hook'].filter(Boolean).join(', ');
+        if (!MM_KEY && !FAL_KEY) return send(res, 200, { style: bump.slice(0, 250) });
+        try {
+          const out = await chat('You write style prompts for an AI music model. Reply with ONLY one line of comma-separated tags (genre, sub-genre, mood, key instruments, vocal type, tempo in bpm). Max 180 characters. No quotes.', `Current style: ${st || '(none)'}\nSong idea: ${idea || '(none)'}\nMake it richer and more specific, keep what the user asked for.`);
+          const line = clean(String(out).split('\n').find(l => l.trim()) || '', 250).replace(/^["']|["']$/g, '');
+          return send(res, 200, { style: line || bump });
+        } catch (e) { return send(res, 200, { style: bump.slice(0, 250) }); }
+      }
       if (cm2 && req.method === 'POST') { const s = db.songs[cm2[1]]; const text = clean(b.text, 500); if (!s || (s.public === false && s.owner !== me.name)) return send(res, 404, { error: 'Song not found' }); if (!text) return send(res, 400, { error: 'Write a comment.' });
         const recent = db.comments.filter(c => c.by === me.name && Date.now() - c.at < 6e4).length; if (recent >= 6) return send(res, 429, { error: 'Slow down a little.' });
         const c = { id: id(6), song: s.id, by: me.name, text, at: Date.now() }; db.comments.push(c); save(); return send(res, 200, { comment: { ...c, mine: true } }); }
