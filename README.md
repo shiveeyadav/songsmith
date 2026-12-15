@@ -15,7 +15,7 @@ Make full songs (vocals + music + lyrics) from a one-line idea, or from your own
 | `MINIMAX_API_KEY` | MiniMax's own Music API (`MINIMAX_MUSIC_MODEL`, default music-3.0). Also writes lyrics. | depends on the MiniMax account |
 | `ACESTEP_URL` | Your own ACE-Step 1.5 API server (free model on a GPU) | GPU time |
 
-Both `FAL_KEY` and `MINIMAX_API_KEY` set: fal makes the music, MiniMax writes the lyrics. `MUSIC_ENGINE=minimax|fal|acestep` forces one engine.
+Lyrics come from MiniMax when `MINIMAX_API_KEY` is set, otherwise from an LLM through fal (`LYRICS_MODEL`, default google/gemini-2.5-flash). So `FAL_KEY` alone runs the whole app. `MUSIC_ENGINE=minimax|fal|acestep` forces one engine.
 Other settings: `DAILY_SONGS` (default 10 per user per day), `DATA_DIR` (keep it on a persistent volume: it holds the songs).
 
 Run locally: `node server.js` (Node 18+, no packages). `DEMO_MUSIC=1` plays a test tone instead of calling an engine.

@@ -41,9 +41,13 @@ const clean = (s, n) => String(s || '').replace(/[\u0000-\u0008\u000b-\u001f]/g,
 
 // ---------- song writing ----------
 const stripThink = s => String(s || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+// Lyrics model: MiniMax when its key is set, otherwise any LLM through fal (OpenRouter, OpenAI-compatible)
+const LLM_MODEL = process.env.LYRICS_MODEL || 'google/gemini-2.5-flash';
 async function chat(system, user) {
-  const r = await fetch(MM_BASE + '/chat/completions', { method: 'POST', headers: { Authorization: 'Bearer ' + MM_KEY, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: MM_CHAT, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], temperature: 0.9 }) });
+  const viaFal = !MM_KEY;
+  const r = await fetch(viaFal ? 'https://fal.run/openrouter/router/openai/v1/chat/completions' : MM_BASE + '/chat/completions', { method: 'POST',
+    headers: { Authorization: viaFal ? 'Key ' + FAL_KEY : 'Bearer ' + MM_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: viaFal ? LLM_MODEL : MM_CHAT, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], temperature: 0.9 }) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.choices) throw new Error((j.base_resp && j.base_resp.status_msg) || (j.error && j.error.message) || 'lyrics service error ' + r.status);
   return stripThink(j.choices[0].message.content);
@@ -61,7 +65,7 @@ function fallbackLyrics(idea) {
   };
 }
 async function writeSong(idea, wantStyle) {
-  if (!MM_KEY) return fallbackLyrics(idea);
+  if (!MM_KEY && !FAL_KEY) return fallbackLyrics(idea);
   const out = await chat('You are a hit songwriter. Reply ONLY with JSON: {"title": short catchy title, "style": music style tags for an AI music model (genre, mood, instruments, vocal type, tempo; under 200 characters), "lyrics": full song lyrics using section tags on their own lines like [Verse], [Pre-Chorus], [Chorus], [Bridge], [Outro]; 2 verses, a repeated chorus, a bridge; natural, singable, rhyming lines; under 1500 characters}. Write in the language the user writes in.',
     `Song idea: ${idea}${wantStyle ? `\nWanted style: ${wantStyle}` : ''}`);
   const m = out.match(/\{[\s\S]*\}/); const j = m ? JSON.parse(m[0]) : null;
@@ -174,7 +178,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (p.startsWith('/api/')) {
       const me = userOf(req), b = req.method === 'POST' || req.method === 'PATCH' ? await body(req) : {};
-      if (p === '/api/health') return send(res, 200, { ok: true, engine: ENGINE, model: ENGINE === 'fal' ? FAL_MODEL : ENGINE === 'minimax' ? MM_MUSIC : null, lyricsAI: !!MM_KEY, covers: !!FAL_KEY, daily: DAILY });
+      if (p === '/api/health') return send(res, 200, { ok: true, engine: ENGINE, model: ENGINE === 'fal' ? FAL_MODEL : ENGINE === 'minimax' ? MM_MUSIC : null, lyricsAI: !!(MM_KEY || FAL_KEY), covers: !!FAL_KEY, daily: DAILY });
       if (p === '/api/register' || p === '/api/login') {
         const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress, r0 = rate.get(ip) || []; const recent = r0.filter(t => Date.now() - t < 6e5);
         if (recent.length > 20) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' }); recent.push(Date.now()); rate.set(ip, recent);
