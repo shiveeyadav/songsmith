@@ -125,3 +125,7 @@ textarea:focus,input:focus{border-color:#7a5aa0;outline:none}
 .stemlist{display:flex;flex-direction:column;gap:8px;margin-top:10px}.stem{display:grid;grid-template-columns:90px 1fr auto;gap:10px;align-items:center}.stem audio{width:100%;height:34px}
 .filebtn{cursor:pointer}
 @media (max-width:520px){.stem{grid-template-columns:1fr auto}.stem span{grid-column:1/-1}}
+.charts{list-style:none;padding:0;margin:0;grid-column:1/-1;display:flex;flex-direction:column;gap:4px}.charts li{display:grid;grid-template-columns:34px 52px 1fr auto;gap:12px;align-items:center;padding:8px 10px;border-radius:12px;cursor:pointer}.charts li:hover{background:var(--panel)}
+.charts .rank{font:800 20px var(--display);color:var(--tape);text-align:center}.charts .ccov{width:52px;height:52px;border-radius:8px;overflow:hidden;position:relative}.charts .ccov .art{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.charts .ccov .eq,.charts .ccov .take{display:none}
+.charts .tt{min-width:0}.charts .tt b,.charts .tt small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.charts small,.charts .cm{color:var(--dim);font-size:13px}
+@media (max-width:520px){.charts .cm{display:none}.charts li{grid-template-columns:26px 44px 1fr}}

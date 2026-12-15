@@ -1,7 +1,7 @@
 // Songsmith front end: explore (search, newest/most loved), create (simple/custom, advanced options,
 // two takes), library (mine/liked), song pages (lyrics that follow the music, remix, reuse prompt),
 // profiles, and a player with queue, likes, volume, keyboard control and a live visualiser.
-const $ = s => document.querySelector(s);
+const $ = s => document.querySelector(s), $$c = s => [...document.querySelectorAll(s)];
 let token = localStorage.getItem('ss_token') || '', me = null, current = null, queue = [], pollT = null;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmtT = s => !isFinite(s) ? '0:00' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -94,17 +94,66 @@ function toWav(buf) {
   return new Blob([out], { type: 'audio/wav' });
 }
 
+// Lyric video (like Suno's visuals): draws the cover, a pulsing visualiser and the lyrics on a canvas and records it with the song.
+async function lyricVideo(s) {
+  if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) return toast('Your browser cannot record video. Try Chrome or Edge.');
+  const m = sheet(`<h3>🎬 Lyric video</h3><p class="tips">Plays the song once in real time while it records (${fmtT(s.duration || 120)}). Keep this tab open.</p>
+    <div class="seg" id="vfmt"><button class="on" data-f="square">Square 1:1</button><button data-f="story">Story 9:16</button></div>
+    <canvas id="vcan" style="width:100%;border-radius:12px;margin-top:10px;background:#000"></canvas><div class="row"><button class="btn go" id="vGo">● Record</button><span id="vst" class="left"></span></div>`);
+  let fmt = 'square'; m.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { fmt = b.dataset.f; m.querySelectorAll('[data-f]').forEach(x => x.classList.toggle('on', x === b)); size(); });
+  const cv = $('#vcan'), g = cv.getContext('2d'); const size = () => { cv.width = 720; cv.height = fmt === 'story' ? 1280 : 720; draw(0, 0); };
+  const img = new Image(); img.crossOrigin = 'anonymous'; if (s.cover) img.src = s.cover;
+  const lines = s.instrumental ? [] : String(s.lyrics || '').split('\n').map(x => x.trim()).filter(x => x && !/^\[.*\]$/.test(x));
+  const a = new Audio('/audio/' + s.id + '.mp3'); a.crossOrigin = 'anonymous';
+  let ac, an, fq;
+  function draw(t, dur) {
+    const W = cv.width, H = cv.height; g.fillStyle = '#120a19'; g.fillRect(0, 0, W, H);
+    const lvl = an ? (an.getByteFrequencyData(fq), fq.slice(0, 24).reduce((n, v) => n + v, 0) / 24 / 255) : 0.2;
+    if (img.complete && img.naturalWidth) { g.save(); g.filter = 'blur(40px) brightness(.45)'; g.drawImage(img, -80, -80, W + 160, H + 160); g.restore(); }
+    const cs = Math.min(W, H) * (fmt === 'story' ? .72 : .46) * (1 + lvl * .04), cx = W / 2, cy = fmt === 'story' ? H * .33 : H * .38;
+    g.save(); g.shadowColor = '#ff8a3d'; g.shadowBlur = 30 + lvl * 60; g.beginPath(); g.roundRect(cx - cs / 2, cy - cs / 2, cs, cs, 24); g.clip();
+    if (img.complete && img.naturalWidth) g.drawImage(img, cx - cs / 2, cy - cs / 2, cs, cs); else { const gr = g.createLinearGradient(0, 0, W, H); gr.addColorStop(0, `hsl(${s.hue || 280} 70% 45%)`); gr.addColorStop(1, `hsl(${(s.hue || 280) + 60} 70% 30%)`); g.fillStyle = gr; g.fillRect(0, 0, W, H); }
+    g.restore();
+    if (an) { const n = 48, bw = W / n; for (let i = 0; i < n; i++) { const v = fq[Math.floor(i / n * fq.length * .7)] / 255, bh = 4 + v * 70; g.fillStyle = i / n < t / (dur || 1) ? '#ff8a3d' : '#6ef2c488'; g.fillRect(i * bw + 2, H - 40 - bh, bw - 4, bh); } }
+    g.textAlign = 'center'; g.fillStyle = '#fff'; g.font = '800 34px system-ui, sans-serif'; const ty = fmt === 'story' ? H * .66 : H * .76;
+    g.fillText(s.title, cx, ty - 70); g.font = '500 20px system-ui, sans-serif'; g.fillStyle = '#ffffffaa'; g.fillText('@' + s.owner + ' · Songsmith', cx, ty - 40);
+    if (lines.length && dur) { const k = Math.min(lines.length - 1, Math.floor(lines.length * Math.max(0, t - dur * .06) / (dur * .88)));
+      [[k, '700 32px', '#fff'], [k + 1, '500 24px', '#ffffff88']].forEach(([i, f, c], j) => { if (lines[i]) { g.font = f + ' system-ui, sans-serif'; g.fillStyle = c; g.fillText(lines[i].slice(0, 46), cx, ty + 10 + j * 44); } }); }
+  }
+  size(); img.onload = () => draw(0, 0);
+  $('#vGo').onclick = async () => {
+    $('#vGo').disabled = true; $('#vst').textContent = 'Recording…';
+    try {
+      ac = new AudioContext(); const src = ac.createMediaElementSource(a), dst = ac.createMediaStreamDestination(); an = ac.createAnalyser(); an.fftSize = 128; fq = new Uint8Array(an.frequencyBinCount);
+      src.connect(an); an.connect(dst); an.connect(ac.destination);
+      const stream = new MediaStream([...cv.captureStream(30).getVideoTracks(), ...dst.stream.getAudioTracks()]);
+      const type = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9,opus', 'video/webm'].find(x => MediaRecorder.isTypeSupported(x)) || '';
+      const rec = new MediaRecorder(stream, type ? { mimeType: type, videoBitsPerSecond: 4e6 } : {}), parts = [];
+      rec.ondataavailable = e => e.data.size && parts.push(e.data);
+      rec.onstop = () => { const blob = new Blob(parts, { type: rec.mimeType || 'video/webm' }), u = URL.createObjectURL(blob), ext = /mp4/.test(blob.type) ? 'mp4' : 'webm';
+        $('#vst').innerHTML = `<a class="btn small go" href="${u}" download="${(s.title || 'song').replace(/[^\w\- ]/g, '')}.${ext}">⬇ Download video</a>`; $('#vGo').disabled = false; $('#vGo').textContent = '● Record again'; ac.close(); an = null; };
+      let raf; const loop = () => { draw(a.currentTime, a.duration); $('#vst').firstChild && !$('#vst').querySelector('a') && ($('#vst').textContent = `Recording… ${fmtT(a.currentTime)} / ${fmtT(a.duration)}`); raf = requestAnimationFrame(loop); };
+      a.onended = () => { cancelAnimationFrame(raf); rec.stop(); };
+      if (!$('#audio').paused) $('#audio').pause();
+      rec.start(500); await a.play(); loop();
+      m.onclick = e => { if (e.target === m) { a.pause(); try { rec.stop(); } catch (_) {} m.hidden = true; } };
+    } catch (e) { toast('Could not record: ' + e.message); $('#vGo').disabled = false; }
+  };
+}
+
 // ---------- pages ----------
 async function explore(sort = 'new', q = '') {
   $('#view').innerHTML = `<section class="hero"><h1>Every song starts<br>as a sentence.</h1><p class="lead">Describe a feeling, a story or a joke. Songsmith writes the lyrics, picks the sound and sings it back to you in two versions.</p>
     <form class="bigask" id="ask"><input id="askIn" type="text" maxlength="500" placeholder="A song about…" aria-label="Song description"><button class="btn go">Create</button></form></section>
-    <div class="row between"><h2>Discover</h2><div class="seg"><button data-s="new" class="${sort === 'new' ? 'on' : ''}">Newest</button><button data-s="top" class="${sort === 'top' ? 'on' : ''}">Most loved</button><button data-s="following" class="${sort === 'following' ? 'on' : ''}">Following</button></div></div>
+    <div class="row between"><h2>Discover</h2><div class="seg"><button data-s="new" class="${sort === 'new' ? 'on' : ''}">Newest</button><button data-s="top" class="${sort === 'top' ? 'on' : ''}">Most loved</button><button data-s="charts" class="${sort === 'charts' ? 'on' : ''}">🔥 Charts</button><button data-s="following" class="${sort === 'following' ? 'on' : ''}">Following</button></div></div>
     <input id="q" class="search" type="search" placeholder="Search songs, styles, people" value="${esc(q)}" aria-label="Search songs"><div class="grid" id="g"><p class="empty">Loading…</p></div>`;
   $('#ask').onsubmit = e => { e.preventDefault(); sessionStorage.setItem('ss_prefill', JSON.stringify({ idea: $('#askIn').value })); go('/create'); };
   document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { if (b.dataset.s === 'following' && !me) return login('/'); explore(b.dataset.s, $('#q').value); });
-  if (sort === 'following') $('#q').hidden = true;
+  if (sort === 'following' || sort === 'charts') $('#q').hidden = true;
   let t; $('#q').oninput = () => { clearTimeout(t); t = setTimeout(() => load($('#q').value), 300); };
   const load = async qq => {
+    if (sort === 'charts') { const c = await api('charts'); $('#g').innerHTML = c.songs.length ? `<ol class="charts">${c.songs.map((x, i) => `<li data-cid="${x.id}"><span class="rank">${i + 1}</span><div class="ccov">${cover(x, true)}</div><div class="tt"><b>${esc(x.title)}</b><small>@${esc(x.owner)} · ${esc((x.style || '').slice(0, 50))}</small></div><span class="cm">▶ ${x.plays} · ♥ ${x.likes}</span></li>`).join('')}</ol>` : '<p class="empty">No songs this week yet.</p>';
+      $$c('.charts li').forEach(li => li.onclick = e => { if (e.target.closest('a')) return; play(c.songs.find(x => x.id === li.dataset.cid), c.songs); }); return; }
     if (sort === 'following') { const f = await api('feed'); $('#g').innerHTML = grid(f.songs, f.follows ? 'The people you follow haven\'t posted songs yet.' : 'Follow people from their profile to see their new songs here.'); bindCards(f.songs); return; }
     const { songs } = await api(`explore?sort=${sort}&q=${encodeURIComponent(qq || '')}`); $('#g').innerHTML = grid(songs, qq ? 'Nothing matches that.' : 'No songs yet. Be the first!'); bindCards(songs); };
   load(q);
@@ -240,7 +289,7 @@ async function songPage(id) {
   $('#view').innerHTML = `<div class="songpage"><div><div class="cover big">${cover(s, true)}${statusLayer(s)}</div></div>
     <div><h1>${esc(s.title)}${s.take ? ` <small class="takeb">v${s.take}</small>` : ''}</h1><div class="by">by <a href="/u/${esc(s.owner)}" data-nav>@${esc(s.owner)}</a>${s.coverOf ? ` · cover of <a href="/song/${s.coverOf}" data-nav>${esc(s.coverOfTitle || 'a song')}</a>` : ''}${s.editOf ? ` · ${s.editType === 'extend' ? 'extended from' : 'edited from'} <a href="/song/${s.editOf}" data-nav>${esc(s.editOfTitle || 'a song')}</a>` : ''}${s.fromUpload ? ' · made from uploaded audio' : ''} · ${ago(s.created)}${s.status === 'ready' ? ` · ▶ ${s.plays} plays` : ''}</div>
       ${s.style ? `<div class="stylechip">${esc(s.style)}</div>` : ''}
-      <div class="row actions">${s.status === 'ready' ? `<button class="btn go" id="sp">▶ Play</button><button class="btn" id="lk">${s.liked ? '♥' : '♡'} ${s.likes}</button><button class="btn" id="rmx" title="Make two new takes with the same lyrics and style">🔁 Remix</button><button class="btn" id="cov" title="Same lyrics in a new style">🎨 Cover</button><button class="btn" id="mkpz" title="Save this song's sound to reuse">👤 Persona</button><button class="btn" id="ext" title="Make the song longer">⏩ Extend</button><button class="btn" id="rep" title="Rewrite one part of the song">✂️ Replace part</button><button class="btn" id="stm" title="Split into vocals, drums, bass and other">🎛️ Stems</button><button class="btn" id="apl">＋ Playlist</button><button class="btn" id="sh">Share</button><a class="btn" href="/audio/${s.id}.mp3?download" download>Download</a>` : ''}
+      <div class="row actions">${s.status === 'ready' ? `<button class="btn go" id="sp">▶ Play</button><button class="btn" id="lk">${s.liked ? '♥' : '♡'} ${s.likes}</button><button class="btn" id="rmx" title="Make two new takes with the same lyrics and style">🔁 Remix</button><button class="btn" id="cov" title="Same lyrics in a new style">🎨 Cover</button><button class="btn" id="mkpz" title="Save this song's sound to reuse">👤 Persona</button><button class="btn" id="ext" title="Make the song longer">⏩ Extend</button><button class="btn" id="rep" title="Rewrite one part of the song">✂️ Replace part</button><button class="btn" id="stm" title="Split into vocals, drums, bass and other">🎛️ Stems</button><button class="btn" id="vid" title="Make a video with the cover, lyrics and music">🎬 Video</button><button class="btn" id="apl">＋ Playlist</button><button class="btn" id="sh">Share</button><a class="btn" href="/audio/${s.id}.mp3?download" download>Download</a>` : ''}
         <button class="btn small" id="reuse">Reuse prompt</button>${s.mine ? `<button class="btn small" id="pubt">${s.public ? '🌍 Public' : '🔒 Private'}</button><button class="btn small" id="ren">Rename</button><button class="btn small" id="del">Delete</button>` : ''}</div><div id="stemsBox"></div>${lyr}<div id="cmts" class="cmts"></div></div></div>`;
   if (s.status === 'ready') { comments(s); drawStems(s); }
   $('#reuse').onclick = () => { sessionStorage.setItem('ss_prefill', JSON.stringify(s.lyrics && !s.instrumental ? { title: s.title, lyrics: s.lyrics, style: s.style } : { idea: s.idea || s.title, style: s.style })); go('/create'); };
@@ -274,6 +323,7 @@ async function songPage(id) {
       $('#rpGo').onclick = () => edit('replace', { start: +$('#rpa').value, end: +$('#rpb').value, lyrics: $('#rpl').value, style: $('#rpst').value });
     };
     $('#stm').onclick = async () => { if (!me) return login(location.pathname); try { const j = await api(`songs/${s.id}/stems`, { body: {} }); s.stems = j.song.stems; drawStems(s); toast(s.stems.status === 'ready' ? 'Stems are ready below.' : 'Splitting stems… about a minute.'); } catch (e) { toast(e.message); } };
+    $('#vid').onclick = () => lyricVideo(s);
     $('#mkpz').onclick = async () => { if (!me) return login(location.pathname); const n = prompt('Name this persona (its sound and style get saved for new songs)', s.title); if (!n) return; try { await api('personas', { body: { song: s.id, name: n } }); toast('Persona saved. Find it on the Create page.'); } catch (e) { toast(e.message); } };
     $('#sh').onclick = async () => { const u = location.origin + '/song/' + s.id; try { if (navigator.share) await navigator.share({ title: s.title, url: u }); else { await navigator.clipboard.writeText(u); toast('Link copied'); } } catch (_) {} };
   } else if (s.status !== 'failed') { clearTimeout(pollT); pollT = setTimeout(() => location.pathname === '/song/' + id && songPage(id), 4000); }
@@ -324,7 +374,11 @@ function play(s, list) {
   if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({ title: s.title, artist: '@' + s.owner, album: 'Songsmith', artwork: s.cover ? [{ src: s.cover, sizes: '512x512' }] : [] });
   try { if (!actx) { actx = new AudioContext(); const src = actx.createMediaElementSource(audio); analyser = actx.createAnalyser(); analyser.fftSize = 128; freq = new Uint8Array(analyser.frequencyBinCount); src.connect(analyser); analyser.connect(actx.destination); } actx.resume(); } catch (_) {}
 }
-const step = d => { if (!current || !queue.length) return; const i = queue.findIndex(x => x.id === current.id); const n = queue[(i + d + queue.length) % queue.length]; if (n && n.id !== current.id) play(n); else { audio.currentTime = 0; audio.play(); } };
+let played = [];
+const step = async d => { if (!current) return; const i = queue.findIndex(x => x.id === current.id);
+  if (d > 0 && i === queue.length - 1 && localStorage.getItem('ss_radio') !== '0') { // song radio: keep the music going with similar songs
+    try { played = [...new Set([...played, ...queue.map(x => x.id)])].slice(-80); const j = await api(`songs/${current.id}/similar?skip=${played.join(',')}`); if (j.songs.length) { queue = [...queue, ...j.songs]; play(j.songs[0]); toast('Song radio: playing similar songs'); return; } } catch (_) {} }
+  const n = queue[(i + d + queue.length) % queue.length]; if (n && n.id !== current.id) play(n); else { audio.currentTime = 0; audio.play(); } };
 function paintLike() { $('#pLike').textContent = current && current.liked ? '♥' : '♡'; }
 $('#pLike').onclick = async () => { if (!current) return; if (!me) return login(location.pathname); const j = await api(`songs/${current.id}/like`, { body: {} }); current.liked = j.song.liked; paintLike(); };
 $('#pPrev').onclick = () => audio.currentTime > 3 ? (audio.currentTime = 0) : step(-1);

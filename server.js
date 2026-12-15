@@ -224,6 +224,18 @@ const server = http.createServer(async (req, res) => {
         const tok = id(24); db.sessions[tok] = name; save();
         return send(res, 200, { token: tok, name });
       }
+      if (p === '/api/charts') { // trending: songs from the last 7 days, ranked by likes and plays, newer songs get a small boost
+        const wk = Date.now() - 7 * 864e5, list = Object.values(db.songs).filter(x => x.status === 'ready' && x.public !== false && x.created > wk);
+        const score = x => ((x.likes || []).length * 3 + (x.plays || 0)) / Math.pow((Date.now() - x.created) / 3.6e6 + 2, 0.35);
+        return send(res, 200, { songs: list.sort((a, b) => score(b) - score(a)).slice(0, 50).map(x => pub(x, me)) });
+      }
+      const sim = p.match(/^\/api\/songs\/([\w-]+)\/similar$/);
+      if (sim) { // song radio: public songs that share style words with this one
+        const o = db.songs[sim[1]]; if (!o) return send(res, 404, { error: 'Song not found' }); const words = new Set(String(o.style || '').toLowerCase().split(/[^a-z0-9&-]+/).filter(w => w.length > 2));
+        const skip = new Set(String(url.searchParams.get('skip') || '').split(',')); skip.add(o.id);
+        const list = Object.values(db.songs).filter(x => x.status === 'ready' && x.public !== false && !skip.has(x.id)).map(x => ({ x, n: String(x.style || '').toLowerCase().split(/[^a-z0-9&-]+/).filter(w => words.has(w)).length + Math.random() * .5 + (x.likes || []).length * .05 }));
+        return send(res, 200, { songs: list.sort((a, b) => b.n - a.n).slice(0, 10).map(y => pub(y.x, me)) });
+      }
       if (p === '/api/explore') {
         const sort = url.searchParams.get('sort') === 'top' ? 'top' : 'new';
         const q = clean(url.searchParams.get('q'), 60).toLowerCase();
@@ -381,7 +393,13 @@ const server = http.createServer(async (req, res) => {
     // static files; every other path (/, /song/:id, /create, /library) is the app
     let f = path.normalize(path.join(PUB, p));
     if (!f.startsWith(PUB) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(PUB, 'index.html');
-    const ext = path.extname(f), buf = fs.readFileSync(f);
+    const ext = path.extname(f); let buf = fs.readFileSync(f);
+    const ogm = p.match(/^\/song\/([\w-]+)$/), og = ogm && db.songs[ogm[1]];
+    if (og && og.status === 'ready' && og.public !== false) { // link previews (WhatsApp, X, iMessage) show the song's cover and title
+      const e = x => String(x || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])), base = PUBLIC_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
+      const tags = `<meta property="og:type" content="music.song"><meta property="og:title" content="${e(og.title)} · Songsmith"><meta property="og:description" content="${e((og.style || '') + ' — by @' + og.owner)}"><meta property="og:url" content="${base}/song/${og.id}">${og.cover ? `<meta property="og:image" content="${base}/cover/${og.cover}"><meta name="twitter:card" content="summary_large_image">` : ''}<meta property="og:audio" content="${base}/audio/${og.id}.mp3">`;
+      buf = Buffer.from(buf.toString().replace('</head>', tags + '</head>').replace(/<title>[^<]*<\/title>/, `<title>${e(og.title)} · Songsmith</title>`));
+    }
     const head = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600' };
     if (/\.(js|css|html|svg|json)$/.test(ext) && /gzip/.test(req.headers['accept-encoding'] || '')) { res.writeHead(200, { ...head, 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }); return res.end(zlib.gzipSync(buf)); }
     res.writeHead(200, head); res.end(buf);
