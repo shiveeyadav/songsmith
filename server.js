@@ -44,13 +44,23 @@ const stripThink = s => String(s || '').replace(/<think>[\s\S]*?<\/think>/g, '')
 // Lyrics model: MiniMax when its key is set, otherwise any LLM through fal (OpenRouter, OpenAI-compatible)
 const LLM_MODEL = process.env.LYRICS_MODEL || 'google/gemini-2.5-flash';
 async function chat(system, user) {
-  const viaFal = !MM_KEY;
-  const r = await fetch(viaFal ? 'https://fal.run/openrouter/router/openai/v1/chat/completions' : MM_BASE + '/chat/completions', { method: 'POST',
-    headers: { Authorization: viaFal ? 'Key ' + FAL_KEY : 'Bearer ' + MM_KEY, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: viaFal ? LLM_MODEL : MM_CHAT, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], temperature: 0.9 }) });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok || !j.choices) throw new Error((j.base_resp && j.base_resp.status_msg) || (j.error && j.error.message) || 'lyrics service error ' + r.status);
-  return stripThink(j.choices[0].message.content);
+  if (MM_KEY) {
+    const r = await fetch(MM_BASE + '/chat/completions', { method: 'POST', headers: { Authorization: 'Bearer ' + MM_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: MM_CHAT, messages: [{ role: 'system', content: system }, { role: 'user', content: user }], temperature: 0.9 }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.choices) throw new Error((j.base_resp && j.base_resp.status_msg) || (j.error && j.error.message) || 'lyrics service error ' + r.status);
+    return stripThink(j.choices[0].message.content);
+  }
+  // fal: OpenRouter LLMs (fal's own format), then the older any-llm endpoint
+  let last;
+  for (const ep of ['openrouter/router', 'fal-ai/any-llm']) {
+    const r = await fetch('https://fal.run/' + ep, { method: 'POST', headers: { Authorization: 'Key ' + FAL_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: LLM_MODEL, system_prompt: system, prompt: user, temperature: 0.9 }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok && j.output) return stripThink(j.output);
+    last = new Error(`lyrics service error ${r.status} ${JSON.stringify(j.detail || j.error || '').slice(0, 120)}`);
+  }
+  throw last;
 }
 const STYLES = ['upbeat pop, bright synths, catchy hook, female vocals', 'acoustic folk, warm guitar, heartfelt male vocals', 'lo-fi hip hop, mellow keys, chill drums', 'epic cinematic rock, big drums, soaring vocals', 'r&b soul, smooth groove, silky vocals', 'country, twangy guitar, storytelling vocals', 'edm dance, four on the floor, euphoric drop', 'indie rock, jangly guitars, dreamy vocals'];
 // Built-in writer used when no AI key is set: turns the idea into a simple verse/chorus song.
@@ -147,13 +157,14 @@ async function pump() {
       try {
         if (s.needsLyrics) {
           // both versions of one request share the same lyrics, written once
-          const w = await (groupWork[s.group] = groupWork[s.group] || writeSong(s.idea, s.style));
+          const w = await (groupWork[s.group] = groupWork[s.group] || writeSong(s.idea, s.style).catch(e => { console.error('lyrics', e.message); return fallbackLyrics(s.idea); }));
           s.title = s.title || w.title; s.style = [s.style || w.style, s.extra].filter(Boolean).join(', ').slice(0, 300); if (!s.instrumental) s.lyrics = w.lyrics; s.needsLyrics = false; save();
         }
         if (FAL_KEY && !s.cover) { s.cover = await (coverWork[s.group] = coverWork[s.group] || makeCover(s).catch(e => { console.error('cover', e.message); return null; })); save(); }
         const r = await makeMusic(s, path.join(AUDIO_DIR, s.id + '.mp3'));
         s.status = 'ready'; s.duration = r.duration; s.engine = r.engine; s.readyAt = Date.now();
-      } catch (e) { s.status = 'failed'; s.error = String(e.message || e).slice(0, 300); console.error('song', s.id, s.error); }
+      } catch (e) { s.status = 'failed'; s.error = String(e.message || e).slice(0, 300); console.error('song', s.id, s.error);
+        const u = db.users[s.owner]; if (u && u.day === today() && u.made > 0) u.made--; } // a failed song doesn't use up the day's allowance
       save(); running--; pump();
     })();
   }
