@@ -119,12 +119,19 @@ async function makeMusic(song, file) {
     let j;
     if (J.type === 'extend') j = await falCall(ACE + '/audio-outpaint', { audio_url: J.src, extend_before_duration: 0, extend_after_duration: J.seconds, tags, lyrics: J.lyrics || '' });
     else if (J.type === 'replace') j = await falCall(ACE + '/audio-inpaint', { audio_url: J.src, start_time: J.start, end_time: J.end, tags, lyrics: J.lyrics || lyr, variance: 0.6 });
-    else if (J.type === 'a2a') j = await falCall(ACE + '/audio-to-audio', { audio_url: J.src, edit_mode: J.mode || 'remix', original_tags: J.originalTags || 'song', original_lyrics: J.originalLyrics || '', tags, lyrics: J.mode === 'lyrics' ? lyr : '' });
+    else if (J.type === 'a2a') j = await falCall(ACE + '/audio-to-audio', { audio_url: J.src, edit_mode: J.mode || 'remix', original_tags: J.originalTags || 'song', original_lyrics: J.originalLyrics || '', tags: J.tags || tags, lyrics: J.mode === 'lyrics' ? (J.lyrics || lyr) : '' });
     else throw new Error('unknown edit');
     const url = j.audio && (j.audio.url || j.audio); if (!url) throw new Error('no audio returned');
     await grab(url, file); return { duration: null, engine: 'fal ACE-Step ' + J.type };
   }
+  if (song.model === 'ace15' && FAL_KEY) { // "Studio" model: song length, BPM and key control
+    const j = await falCall('fal-ai/ace-step-1.5', { prompt: (song.style || 'pop').slice(0, 500), lyrics: song.instrumental ? '[Instrumental]' : (song.lyrics || '').slice(0, 4000), duration: song.length || 120,
+      ...(song.bpm ? { bpm: song.bpm } : {}), ...(song.key ? { key_scale: song.key } : {}), lm_temperature: Math.round((0.55 + (song.weird ?? 50) / 100 * 0.8) * 100) / 100, thinking: true });
+    const url = (j.audio && (j.audio.url || j.audio)) || (j.audios && j.audios[0] && j.audios[0].audio && j.audios[0].audio.url); if (!url) throw new Error('no audio returned');
+    await grab(url, file); return { duration: j.duration ? Math.round(j.duration) : null, engine: 'fal ACE-Step 1.5' };
+  }
   if (ENGINE === 'fal') {
+    if ((song.weird ?? 50) >= 70 && !/experimental/.test(song.style || '')) song.style = ((song.style || '') + ', experimental, unexpected twists').replace(/^, /, '');
     const style = (song.style || 'pop').slice(0, 300).padEnd(10, ' ');
     const input = /ace-step/.test(FAL_MODEL) ? { tags: style, lyrics: song.instrumental ? '[inst]' : song.lyrics, duration: song.length || 150 } : { prompt: style, lyrics_prompt: song.instrumental ? '[Intro]\n[Instrumental]\n[Outro]' : song.lyrics.slice(0, 3000) };
     const r = await fetch('https://fal.run/' + FAL_MODEL, { method: 'POST', headers: { Authorization: 'Key ' + FAL_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
@@ -197,10 +204,11 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const userOf = req => { const t = (req.headers.authorization || '').replace(/^Bearer /, ''); const u = db.sessions[t]; return u && db.users[u] ? db.users[u] : null; };
 db.comments = db.comments || []; db.playlists = db.playlists || {};
+function notify(to, n) { const u = db.users[to]; if (!u || to === n.from) return; (u.notes = u.notes || []).unshift({ at: Date.now(), read: false, ...n }); u.notes = u.notes.slice(0, 80); }
 const plPub = (pl, me) => ({ id: pl.id, name: pl.name, owner: pl.owner, public: pl.public !== false, mine: !!(me && me.name === pl.owner), created: pl.created, count: pl.songs.length,
   cover: (pl.songs.map(i => db.songs[i]).find(x => x && x.cover) || {}).cover ? '/cover/' + pl.songs.map(i => db.songs[i]).find(x => x && x.cover).cover : null, hue: (db.songs[pl.songs[0]] || {}).hue });
 const pub = (s, me) => ({ id: s.id, title: s.title || 'Writing your song…', style: s.style, lyrics: s.lyrics, instrumental: !!s.instrumental, status: s.status, error: s.status === 'failed' ? s.error : undefined,
-  owner: s.owner, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine, cover: s.cover ? '/cover/' + s.cover : null, comments: db.comments.filter(c => c.song === s.id).length, take: s.take, group: s.group, idea: s.idea, remixOf: s.remixOf, coverOf: s.coverOf, editOf: s.editOf, editType: s.job && s.job.type, editOfTitle: s.editOf && db.songs[s.editOf] ? db.songs[s.editOf].title : undefined, stems: s.stems ? { status: s.stems.status, files: s.stems.files, error: s.stems.error } : undefined, fromUpload: !!s.fromUpload, coverOfTitle: s.coverOf && db.songs[s.coverOf] ? db.songs[s.coverOf].title : undefined });
+  owner: s.owner, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine, cover: s.cover ? '/cover/' + s.cover : null, comments: db.comments.filter(c => c.song === s.id).length, take: s.take, group: s.group, idea: s.idea, remixOf: s.remixOf, coverOf: s.coverOf, editOf: s.editOf, editType: s.editKind || (s.job && s.job.type), model: s.model === 'ace15' ? 'Studio' : 'Pro', length: s.length, editOfTitle: s.editOf && db.songs[s.editOf] ? db.songs[s.editOf].title : undefined, stems: s.stems ? { status: s.stems.status, files: s.stems.files, error: s.stems.error } : undefined, fromUpload: !!s.fromUpload, coverOfTitle: s.coverOf && db.songs[s.coverOf] ? db.songs[s.coverOf].title : undefined });
 const usedToday = u => (u.day === today() ? u.made : 0);
 const rate = new Map(); // login attempts per IP
 async function body(req) { let n = 0; const chunks = []; for await (const c of req) { n += c.length; if (n > 64e3) throw new Error('too big'); chunks.push(c); } try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; } }
@@ -257,7 +265,7 @@ const server = http.createServer(async (req, res) => {
         const U = db.users[um[1]]; return send(res, 200, { name: um[1], since: U.created, followers: Object.values(db.users).filter(x => (x.follows || []).includes(um[1])).length, following: (U.follows || []).length, iFollow: !!(me && (me.follows || []).includes(um[1])), playlists: Object.values(db.playlists).filter(pl => pl.owner === um[1] && pl.public !== false && pl.songs.length).map(pl => plPub(pl, me)), plays: list.reduce((n, s) => n + (s.plays || 0), 0), likes: list.reduce((n, s) => n + (s.likes || []).length, 0), songs: list.map(s => pub(s, me)) }); }
       if (!me) return send(res, 401, { error: 'Please log in.' });
       if (p === '/api/liked') return send(res, 200, { songs: Object.values(db.songs).filter(s => (s.likes || []).includes(me.name) && s.status === 'ready').sort((a, b) => b.created - a.created).map(s => pub(s, me)) });
-      if (p === '/api/me') return send(res, 200, { name: me.name, left: Math.max(0, DAILY - usedToday(me)), daily: DAILY, engine: ENGINE });
+      if (p === '/api/me') return send(res, 200, { name: me.name, left: Math.max(0, DAILY - usedToday(me)), daily: DAILY, engine: ENGINE, unread: (me.notes || []).filter(n => !n.read).length, studio: !!FAL_KEY });
       if (p === '/api/logout') { delete db.sessions[(req.headers.authorization || '').slice(7)]; save(); return send(res, 200, { ok: true }); }
       if (p === '/api/lyrics' && req.method === 'POST') {
         const idea = clean(b.idea, 500); if (!idea) return send(res, 400, { error: 'Tell me what the song is about.' });
@@ -278,7 +286,7 @@ const server = http.createServer(async (req, res) => {
         const extra = extras.join(', '), userStyle = clean(b.style, 300);
         const style = b.mode === 'custom' ? [userStyle, extra].filter(Boolean).join(', ') : userStyle;
         const base = { owner: me.name, created: Date.now(), status: 'queued', public: b.public !== false, group: id(6), hue: Math.floor(Math.random() * 360),
-          idea: clean(b.idea, 500), title: clean(b.title, 80), style: style.slice(0, 300), extra: b.mode === 'custom' ? '' : extra, lyrics: clean(b.lyrics, 3000), instrumental, plays: 0, remixOf: b.remixOf || undefined, coverOf: b.remixOf && clean(b.coverStyle, 250) ? b.remixOf : undefined };
+          idea: clean(b.idea, 500), title: clean(b.title, 80), style: style.slice(0, 300), extra: b.mode === 'custom' ? '' : extra, lyrics: clean(b.lyrics, 3000), instrumental, plays: 0, model: b.model === 'studio' && FAL_KEY ? 'ace15' : undefined, length: b.model === 'studio' ? Math.max(30, Math.min(240, Math.round(+b.length || 120))) : undefined, bpm: b.model === 'studio' && +b.bpm >= 40 && +b.bpm <= 220 ? Math.round(+b.bpm) : undefined, key: b.model === 'studio' ? clean(b.key, 12) || undefined : undefined, weird: Math.max(0, Math.min(100, Math.round(+b.weird || 50))), remixOf: b.remixOf || undefined, coverOf: b.remixOf && clean(b.coverStyle, 250) ? b.remixOf : undefined };
         if (custom) { if (!base.style) return send(res, 400, { error: 'Add a style (for example: indie pop, dreamy, female vocals).' }); if (!instrumental && base.lyrics.length < 10) return send(res, 400, { error: 'Add some lyrics, or switch on Instrumental.' }); base.title = base.title || 'Untitled'; }
         else { if (!base.idea) return send(res, 400, { error: 'Describe the song you want.' }); base.needsLyrics = true; }
         if (me.day !== today()) { me.day = today(); me.made = 0; } me.made += versions;
@@ -287,7 +295,7 @@ const server = http.createServer(async (req, res) => {
         save(); made.forEach(enqueue);
         return send(res, 200, { songs: made.map(s => pub(s, me)), left: Math.max(0, DAILY - me.made) });
       }
-      if (sm && sm[2] === 'like' && req.method === 'POST') { const s = db.songs[sm[1]]; if (!s) return send(res, 404, { error: 'Song not found' }); s.likes = s.likes || []; const i = s.likes.indexOf(me.name); i < 0 ? s.likes.push(me.name) : s.likes.splice(i, 1); save(); return send(res, 200, { song: pub(s, me) }); }
+      if (sm && sm[2] === 'like' && req.method === 'POST') { const s = db.songs[sm[1]]; if (!s) return send(res, 404, { error: 'Song not found' }); s.likes = s.likes || []; const i = s.likes.indexOf(me.name); i < 0 ? s.likes.push(me.name) : s.likes.splice(i, 1); if (i < 0) notify(s.owner, { type: 'like', from: me.name, song: s.id }); save(); return send(res, 200, { song: pub(s, me) }); }
       if (sm && req.method === 'PATCH') { const s = db.songs[sm[1]]; if (!s || s.owner !== me.name) return send(res, 404, { error: 'Song not found' }); if ('title' in b) s.title = clean(b.title, 80) || s.title; if ('public' in b) s.public = !!b.public; save(); return send(res, 200, { song: pub(s, me) }); }
       if (p === '/api/upload' && req.method === 'POST') { // your own audio or a hum (mp3/wav, up to 12 MB)
         const ct = req.headers['content-type'] || '', ext = /wav/.test(ct) ? 'wav' : /mpeg|mp3/.test(ct) ? 'mp3' : null; if (!ext) return send(res, 400, { error: 'Upload an MP3 or WAV file.' });
@@ -296,7 +304,7 @@ const server = http.createServer(async (req, res) => {
         const uid = id(10) + '-' + me.name; fs.writeFileSync(path.join(UP_DIR, uid + '.' + ext), buf); (me.uploads = me.uploads || []).push(uid + '.' + ext); save();
         return send(res, 200, { upload: uid + '.' + ext, url: '/upload/' + uid + '.' + ext });
       }
-      const em = p.match(/^\/api\/songs\/([\w-]+)\/(extend|replace|stems)$/);
+      const em = p.match(/^\/api\/songs\/([\w-]+)\/(extend|replace|stems|remaster|addvocals|addinstrumental)$/);
       if (em && req.method === 'POST') {
         const o = db.songs[em[1]]; if (!o || o.status !== 'ready' || (o.public === false && o.owner !== me.name)) return send(res, 404, { error: 'Song not found' });
         if (!FAL_KEY) return send(res, 503, { error: 'Editing needs the fal key on the server.' });
@@ -316,14 +324,24 @@ const server = http.createServer(async (req, res) => {
           return send(res, 200, { song: pub(o, me) });
         }
         const style = clean(b.style, 250) || o.style, J = { src };
-        if (em[2] === 'extend') { J.type = 'extend'; J.seconds = Math.max(10, Math.min(90, Math.round(+b.seconds || 30))); J.lyrics = clean(b.lyrics, 1500); }
+        if (em[2] === 'remaster') Object.assign(J, { type: 'a2a', mode: 'remix', originalTags: o.style || 'song', originalLyrics: o.lyrics || '', tags: (style + ', remastered, polished mix, high fidelity, wide stereo').slice(0, 300) });
+        else if (em[2] === 'addvocals') { const ly = clean(b.lyrics, 3000) || o.lyrics; if (!ly || ly.length < 10) return send(res, 400, { error: 'Write the lyrics to sing.' }); Object.assign(J, { type: 'a2a', mode: 'lyrics', originalTags: o.style || 'instrumental', originalLyrics: '', tags: (style + ', ' + (b.vocal === 'male' ? 'male' : b.vocal === 'female' ? 'female' : 'lead') + ' vocals').slice(0, 300), lyrics: ly }); }
+        else if (em[2] === 'addinstrumental') Object.assign(J, { type: 'a2a', mode: 'remix', originalTags: 'vocals only, a cappella', originalLyrics: o.lyrics || '', tags: (style + ', full band, rich instrumental backing').slice(0, 300) });
+        else if (em[2] === 'extend') { J.type = 'extend'; J.seconds = Math.max(10, Math.min(90, Math.round(+b.seconds || 30))); J.lyrics = clean(b.lyrics, 1500); }
         else { J.type = 'replace'; J.start = Math.max(0, +b.start || 0); J.end = Math.min(240, +b.end || 0); J.lyrics = clean(b.lyrics, 1500); if (!(J.end - J.start >= 3)) return send(res, 400, { error: 'Pick a part at least 3 seconds long.' }); }
         if (me.day !== today()) { me.day = today(); me.made = 0; } me.made++;
         const ns = { id: id(8), owner: me.name, created: Date.now(), status: 'queued', public: o.public !== false && o.owner === me.name ? o.public !== false : true, group: id(6), hue: o.hue,
-          title: (o.title + (J.type === 'extend' ? ' (extended)' : ' (edit)')).slice(0, 80), style, lyrics: J.type === 'extend' && J.lyrics ? (o.lyrics || '') + '\n\n' + J.lyrics : o.lyrics, instrumental: o.instrumental, plays: 0, likes: [], cover: o.cover, editOf: o.id, job: J };
+          title: (o.title + ({ extend: ' (extended)', remaster: ' (remaster)', addvocals: ' (with vocals)', addinstrumental: ' (with instrumental)' }[em[2]] || ' (edit)')).slice(0, 80), style, lyrics: J.type === 'extend' && J.lyrics ? (o.lyrics || '') + '\n\n' + J.lyrics : em[2] === 'addvocals' ? J.lyrics : o.lyrics, instrumental: em[2] === 'addvocals' ? false : o.instrumental, editKind: em[2], plays: 0, likes: [], cover: o.cover, editOf: o.id, job: J };
         db.songs[ns.id] = ns; save(); enqueue(ns);
         return send(res, 200, { songs: [pub(ns, me)], left: Math.max(0, DAILY - me.made) });
       }
+      if (p === '/api/songs/from-file' && req.method === 'POST') { // the in-browser editor (crop, fade, speed) saves its result as a new song: no AI, no credits
+        const up = String(b.upload || ''), o = db.songs[b.editOf]; if (!/^[\w-]+\.(mp3|wav)$/.test(up) || !up.split('.')[0].endsWith('-' + me.name) || !fs.existsSync(path.join(UP_DIR, up))) return send(res, 400, { error: 'Upload the edited audio first.' });
+        if (!o || (o.public === false && o.owner !== me.name)) return send(res, 404, { error: 'Song not found' });
+        const ns = { id: id(8), owner: me.name, created: Date.now(), status: 'ready', public: o.owner === me.name ? o.public !== false : true, group: id(6), hue: o.hue, title: (clean(b.title, 80) || o.title + ' (edit)'), style: o.style, lyrics: o.lyrics, instrumental: o.instrumental, plays: 0, likes: [], cover: o.cover, editOf: o.id, editKind: 'crop', engine: 'editor', duration: Math.round(+b.duration) || null };
+        fs.copyFileSync(path.join(UP_DIR, up), path.join(AUDIO_DIR, ns.id + '.mp3')); db.songs[ns.id] = ns; save(); return send(res, 200, { songs: [pub(ns, me)] });
+      }
+      if (p === '/api/notifications' && req.method === 'GET') { const n = (me.notes || []).slice(0, 60).map(x => ({ ...x, title: x.song && db.songs[x.song] ? db.songs[x.song].title : '' })); (me.notes || []).forEach(x => x.read = true); save(); return send(res, 200, { notes: n }); }
       if (p === '/api/songs/from-audio' && req.method === 'POST') { // Suno-style "upload audio": remix your own audio or hum into a song
         if (!FAL_KEY) return send(res, 503, { error: 'This needs the fal key on the server.' });
         const up = String(b.upload || ''); if (!/^[\w-]+\.(mp3|wav)$/.test(up) || !up.split('.')[0].endsWith('-' + me.name) || !fs.existsSync(path.join(UP_DIR, up))) return send(res, 400, { error: 'Upload your audio first.' });
@@ -358,11 +376,11 @@ const server = http.createServer(async (req, res) => {
       }
       if (cm2 && req.method === 'POST') { const s = db.songs[cm2[1]]; const text = clean(b.text, 500); if (!s || (s.public === false && s.owner !== me.name)) return send(res, 404, { error: 'Song not found' }); if (!text) return send(res, 400, { error: 'Write a comment.' });
         const recent = db.comments.filter(c => c.by === me.name && Date.now() - c.at < 6e4).length; if (recent >= 6) return send(res, 429, { error: 'Slow down a little.' });
-        const c = { id: id(6), song: s.id, by: me.name, text, at: Date.now() }; db.comments.push(c); save(); return send(res, 200, { comment: { ...c, mine: true } }); }
+        const c = { id: id(6), song: s.id, by: me.name, text, at: Date.now() }; db.comments.push(c); notify(s.owner, { type: 'comment', from: me.name, song: s.id, text: text.slice(0, 80) }); save(); return send(res, 200, { comment: { ...c, mine: true } }); }
       const dc = p.match(/^\/api\/comments\/([\w-]+)$/);
       if (dc && req.method === 'DELETE') { const i = db.comments.findIndex(c => c.id === dc[1]); const c = db.comments[i]; if (!c || (c.by !== me.name && (db.songs[c.song] || {}).owner !== me.name)) return send(res, 404, { error: 'Comment not found' }); db.comments.splice(i, 1); save(); return send(res, 200, { ok: true }); }
       const fm = p.match(/^\/api\/users\/([a-z0-9_]{3,24})\/follow$/);
-      if (fm && req.method === 'POST') { if (!db.users[fm[1]] || fm[1] === me.name) return send(res, 400, { error: "Can't follow that user." }); me.follows = me.follows || []; const i = me.follows.indexOf(fm[1]); i < 0 ? me.follows.push(fm[1]) : me.follows.splice(i, 1); save(); return send(res, 200, { following: i < 0 }); }
+      if (fm && req.method === 'POST') { if (!db.users[fm[1]] || fm[1] === me.name) return send(res, 400, { error: "Can't follow that user." }); me.follows = me.follows || []; const i = me.follows.indexOf(fm[1]); i < 0 ? me.follows.push(fm[1]) : me.follows.splice(i, 1); if (i < 0) notify(fm[1], { type: 'follow', from: me.name }); save(); return send(res, 200, { following: i < 0 }); }
       if (p === '/api/feed') { const f = me.follows || []; return send(res, 200, { follows: f.length, songs: Object.values(db.songs).filter(x => f.includes(x.owner) && x.status === 'ready' && x.public !== false).sort((a, b) => b.created - a.created).slice(0, 60).map(x => pub(x, me)) }); }
       if (p === '/api/playlists' && req.method === 'GET') return send(res, 200, { playlists: Object.values(db.playlists).filter(pl => pl.owner === me.name).sort((a, b) => b.created - a.created).map(pl => plPub(pl, me)) });
       if (p === '/api/playlists' && req.method === 'POST') { const name = clean(b.name, 60); if (!name) return send(res, 400, { error: 'Name your playlist.' }); if (Object.values(db.playlists).filter(pl => pl.owner === me.name).length >= 50) return send(res, 400, { error: 'You have 50 playlists already.' });
