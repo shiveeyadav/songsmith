@@ -214,6 +214,7 @@ const usedToday = u => (u.day === today() ? u.made : 0);
 const rate = new Map(); // login attempts per IP
 async function body(req, lim = 64e3) { let n = 0; const chunks = []; for await (const c of req) { n += c.length; if (n > lim) throw new Error('too big'); chunks.push(c); } try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; } }
 
+const ASSET_V = Date.now().toString(36);
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x'), p = url.pathname;
   res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
@@ -457,6 +458,7 @@ const server = http.createServer(async (req, res) => {
     let f = path.normalize(path.join(PUB, p));
     if (!f.startsWith(PUB) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(PUB, 'index.html');
     const ext = path.extname(f); let buf = fs.readFileSync(f);
+    if (ext === '.html') buf = Buffer.from(buf.toString().replace(/(src|href)="(\/[\w./-]+\.(?:js|css))"/g, `$1="$2?v=${ASSET_V}"`)); // new deploys never load stale scripts
     const ogm = p.match(/^\/song\/([\w-]+)$/), og = ogm && db.songs[ogm[1]];
     if (og && og.status === 'ready' && og.public !== false) { // link previews (WhatsApp, X, iMessage) show the song's cover and title
       const e = x => String(x || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])), base = PUBLIC_URL || `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
