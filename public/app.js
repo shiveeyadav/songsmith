@@ -359,7 +359,8 @@ async function songPage(id) {
           <button id="rmx"><b>🔁 Remix</b><small>Two new takes, same lyrics and style</small></button><button id="cov"><b>🎨 Cover</b><small>Same lyrics, a new style</small></button>
           <button id="ext"><b>⏩ Extend</b><small>Make the song longer</small></button><button id="rep"><b>✂️ Replace section</b><small>Rewrite part of the song</small></button>
           <button id="rem"><b>✨ Remaster</b><small>A cleaner, fuller mix</small></button><button id="addv"><b>🎤 Add vocals</b><small>Sing new lyrics over it</small></button><button id="addi"><b>🎸 Add instrumental</b><small>Build a band around the vocals</small></button>
-          <button id="crop"><b>🎚️ Crop & fade</b><small>Trim it in the editor, free</small></button></div></div>
+          <button id="crop"><b>🎚️ Crop & fade</b><small>Trim it in the editor, free</small></button>
+          <button id="toStudio"><b>🎛️ Open in Studio</b><small>Multitrack editor: add parts, mix, export</small></button></div></div>
         <div class="dd"><button class="btn" data-dd aria-label="More">⋯</button><div class="ddm">
           <button id="stm"><b>🎛️ Get stems</b><small>Vocals, drums, bass, other</small></button><button id="vid"><b>🎬 Make video</b><small>Lyric video to share</small></button>
           <button id="mkpz"><b>👤 Make persona</b><small>Reuse this sound later</small></button><button id="apl"><b>＋ Add to playlist</b></button>
@@ -409,6 +410,7 @@ async function songPage(id) {
       m.querySelectorAll('#avv button').forEach(b => b.onclick = () => m.querySelectorAll('#avv button').forEach(x => x.classList.toggle('on', x === b)));
       $('#avGo').onclick = () => edit('addvocals', { lyrics: $('#avl').value, vocal: m.querySelector('#avv .on').dataset.v }); };
     $('#crop').onclick = () => cropEditor(s);
+    $('#toStudio').onclick = () => me ? openInStudio(s) : login(location.pathname);
     $('#mkpz').onclick = async () => { if (!me) return login(location.pathname); const n = prompt('Name this persona (its sound and style get saved for new songs)', s.title); if (!n) return; try { await api('personas', { body: { song: s.id, name: n } }); toast('Persona saved. Find it on the Create page.'); } catch (e) { toast(e.message); } };
     $('#sh').onclick = async () => { const u = location.origin + '/song/' + s.id; try { if (navigator.share) await navigator.share({ title: s.title, url: u }); else { await navigator.clipboard.writeText(u); toast('Link copied'); } } catch (_) {} };
   } else if (s.status !== 'failed') { clearTimeout(pollT); pollT = setTimeout(() => location.pathname === '/song/' + id && songPage(id), 4000); }
@@ -438,9 +440,10 @@ async function loadMe() {
 function go(p) { history.pushState(null, '', p); route(); }
 function route() {
   clearTimeout(pollT); const p = location.pathname; if ($('#sheet')) $('#sheet').hidden = true;
-  document.querySelectorAll('.side nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === p));
+  document.querySelectorAll('.side nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === p || (a.getAttribute('href') === '/studio' && p.startsWith('/studio'))));
   const m = p.match(/^\/song\/([\w-]+)/), u = p.match(/^\/u\/([a-z0-9_]{3,24})/), pl = p.match(/^\/p\/([\w-]+)/);
-  Promise.resolve().then(() => m ? songPage(m[1]) : pl ? playlistPage(pl[1]) : u ? profile(u[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/search' ? search() : p === '/notifications' ? notifications() : p === '/login' ? login() : explore()).catch(e => toast(e.message));
+  if (!p.startsWith('/studio/') && window.studioLeave) studioLeave();
+  Promise.resolve().then(() => p.startsWith('/studio') ? studio() : m ? songPage(m[1]) : pl ? playlistPage(pl[1]) : u ? profile(u[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/search' ? search() : p === '/notifications' ? notifications() : p === '/login' ? login() : explore()).catch(e => toast(e.message));
   if (me) api('me').then(j => { me = j; const c = document.querySelector('.credits'); if (c) c.textContent = `${me.left}/${me.daily} today`; badge(); }).catch(() => {});
   window.scrollTo(0, 0);
 }
