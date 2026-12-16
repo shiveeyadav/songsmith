@@ -214,6 +214,7 @@ function create(mode) {
         <label for="title">Title</label><input id="title" type="text" maxlength="80" placeholder="Untitled" value="${esc(v.title || '')}">
         <label for="lyrics">Lyrics <small>[Verse], [Chorus], [Bridge] on their own lines</small></label>
         <textarea id="lyrics" rows="11" maxlength="3000" placeholder="[Verse]\n…\n\n[Chorus]\n…">${esc(v.lyrics || '')}</textarea>
+        <div class="lhelp" role="toolbar" aria-label="Lyrics helper"><span>✨ AI helper:</span><button type="button" data-la="rewrite" title="Select lines first, or it rewrites everything">Rewrite</button><button type="button" data-la="rhyme">Rhymes</button><button type="button" data-la="verse">+ Verse</button><button type="button" data-la="chorus">+ Chorus</button><button type="button" data-la="bridge">+ Bridge</button><button type="button" data-la="translate">Translate</button></div><div id="lhOut" class="lhout" hidden></div>
         <div class="row tight"><input id="about" type="text" maxlength="300" placeholder="No lyrics yet? Say what it's about…" style="flex:1"><button class="btn small" id="write" type="button">✍️ Write lyrics</button></div>`}
       <label for="style">Style of music <small>${mode === 'simple' ? 'optional' : 'genre, mood, instruments'}</small></label>
       <div class="row tight"><input id="style" type="text" maxlength="250" placeholder="e.g. dreamy indie pop, 100 bpm" value="${esc(v.style || '')}" style="flex:1"><button class="btn small" id="wand" type="button" title="Make the style richer">✨ Enhance</button></div>
@@ -234,7 +235,7 @@ function create(mode) {
   document.querySelectorAll('[data-model]').forEach(b => b.onclick = () => { localStorage.setItem('ss_model', b.dataset.model); create(mode); });
   if ($('#len')) $('#len').oninput = e => $('#lnv').textContent = fmtT(+e.target.value);
   $('#weird').oninput = e => $('#wdv').textContent = e.target.value + '%';
-  workspace();
+  workspace(); lyricHelper();
   document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => create(b.dataset.m));
   document.querySelectorAll('[data-idea]').forEach(b => b.onclick = () => { $('#idea').value = b.dataset.idea; });
   document.querySelectorAll('[data-chip]').forEach(b => b.onclick = () => { const s = $('#style'); s.value = (s.value ? s.value.replace(/,\s*$/, '') + ', ' : '') + b.dataset.chip; });
@@ -289,6 +290,45 @@ function create(mode) {
   };
 }
 
+function lyricHelper() {
+  document.querySelectorAll('[data-la]').forEach(b => b.onclick = async () => {
+    const t = $('#lyrics'), a = b.dataset.la, s0 = t.selectionStart, s1 = t.selectionEnd, sel = t.value.slice(s0, s1);
+    let lang; if (a === 'translate') { lang = prompt('Translate into which language?', 'Hindi'); if (!lang) return; }
+    const out = $('#lhOut'); out.hidden = false; out.innerHTML = '<span class="dim">Thinking…</span>'; b.disabled = true;
+    try { const j = await api('lyrics/assist', { body: { action: a, lyrics: t.value, selection: sel, style: $('#style') ? $('#style').value : '', lang } });
+      if (a === 'rhyme') { out.innerHTML = `<b>Rhymes:</b> ${j.text.split(/,\s*/).map(w => `<button type="button" class="chip">${esc(w.trim())}</button>`).join('')}`; out.querySelectorAll('.chip').forEach(c => c.onclick = () => { t.setRangeText(c.textContent, t.selectionStart, t.selectionEnd, 'end'); t.focus(); }); }
+      else { out.innerHTML = `<pre>${esc(j.text)}</pre><div class="row tight"><button type="button" class="btn small go" id="lhUse">${a === 'rewrite' || a === 'translate' ? 'Replace' : 'Add to lyrics'}</button><button type="button" class="btn small" id="lhNo">Dismiss</button></div>`;
+        $('#lhNo').onclick = () => { out.hidden = true; };
+        $('#lhUse').onclick = () => { if (a === 'rewrite' && sel) t.setRangeText(j.text, s0, s1, 'select'); else if (a === 'rewrite' || a === 'translate') t.value = j.text; else t.value = t.value.replace(/\s*$/, '') + '\n\n' + j.text; out.hidden = true; t.focus(); }; }
+    } catch (e) { out.innerHTML = `<span class="dim">${esc(e.message)}</span>`; } finally { b.disabled = false; }
+  });
+}
+// Hooks: a full-screen feed of song highlights, swipe up for the next one (like Suno Hooks / short videos)
+async function hooks() {
+  $('#view').innerHTML = `<div class="hooks" id="hk" tabindex="0" aria-label="Song highlights. Scroll for the next one."></div>`;
+  if (!audio.paused) audio.pause();
+  const box = $('#hk'), au = new Audio(); au.crossOrigin = 'anonymous'; let shown = [], cur = null, muted = false;
+  const card = s => `<section class="hk" data-id="${s.id}"><div class="hkbg">${cover(s, true)}</div><div class="hkin">
+      <div class="hkart">${cover(s, true)}</div><h2>${esc(s.title)}</h2><a class="hkby" href="/u/${s.owner}" data-nav>@${esc(s.owner)}</a><p class="hkst">${esc((s.style || '').slice(0, 90))}</p>
+      <div class="hkly">${esc((s.lyrics || '').split('\n').filter(l => l && !/^\[/.test(l)).slice(2, 6).join('\n'))}</div><div class="hkbar"><i></i></div></div>
+    <div class="hkside"><button data-hl="${s.id}" aria-label="Like">${s.liked ? '♥' : '♡'}<small>${s.likes}</small></button><a href="/song/${s.id}#cmts" data-nav aria-label="Comments">💬<small>${s.comments || 0}</small></a>
+      <button data-hfull="${s.id}" aria-label="Play full song">▶<small>Full</small></button><button data-hshare="${s.id}" aria-label="Share">↗<small>Share</small></button><button data-hmute aria-label="Sound on or off">🔊</button></div></section>`;
+  const more = async () => { const j = await api('hooks?skip=' + shown.map(x => x.id).join(',')); if (!j.songs.length && !shown.length) { box.innerHTML = '<p class="lead pad">No songs yet.</p>'; return; } shown = shown.concat(j.songs); box.insertAdjacentHTML('beforeend', j.songs.map(card).join('')); wire(); };
+  const playOn = el => { const s = shown.find(x => x.id === el.dataset.id); if (!s || cur === s.id) return; cur = s.id; au.src = '/audio/' + s.id + '.mp3';
+    const start = Math.max(0, (s.duration || 60) * .32); au.currentTime = 0; au.onloadedmetadata = () => { au.currentTime = Math.min(start, (au.duration || 60) - 30); }; au.muted = muted; au.play().catch(() => {}); };
+  au.ontimeupdate = () => { const el = box.querySelector(`.hk[data-id="${cur}"] .hkbar i`), s = shown.find(x => x.id === cur); if (!el || !s) return; const st = Math.min((s.duration || 60) * .32, (au.duration || 60) - 30), pr = (au.currentTime - st) / 30;
+    el.style.width = Math.max(0, Math.min(1, pr)) * 100 + '%'; if (pr >= 1) au.currentTime = st; };
+  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting && e.intersectionRatio > .6) { playOn(e.target); if (e.target === box.lastElementChild) more(); } }), { root: box, threshold: [.6] });
+  const wire = () => { box.querySelectorAll('.hk:not([data-w])').forEach(el => { el.dataset.w = 1; io.observe(el);
+    el.querySelector('[data-hl]').onclick = async e => { if (!me) return login('/hooks'); const s = shown.find(x => x.id === el.dataset.id), j = await api(`songs/${s.id}/like`, { body: {} }); s.liked = j.song.liked; s.likes = j.song.likes; e.currentTarget.innerHTML = `${s.liked ? '♥' : '♡'}<small>${s.likes}</small>`; };
+    el.querySelector('[data-hfull]').onclick = () => { au.pause(); play(shown.find(x => x.id === el.dataset.id), shown); };
+    el.querySelector('[data-hshare]').onclick = async () => { const s = shown.find(x => x.id === el.dataset.id), u = location.origin + '/song/' + s.id; try { if (navigator.share) await navigator.share({ title: s.title, url: u }); else { await navigator.clipboard.writeText(u); toast('Link copied'); } } catch (_) {} };
+    el.querySelector('[data-hmute]').onclick = e => { muted = !muted; au.muted = muted; box.querySelectorAll('[data-hmute]').forEach(b => b.textContent = muted ? '🔇' : '🔊'); if (!muted && au.paused) au.play().catch(() => {}); };
+    el.querySelector('.hkin').onclick = e => { if (e.target.closest('a')) return; au.paused ? au.play().catch(() => {}) : au.pause(); }; }); };
+  box.onkeydown = e => { if (e.key === 'ArrowDown' || e.key === 'j') { e.preventDefault(); box.scrollBy({ top: box.clientHeight, behavior: 'smooth' }); } if (e.key === 'ArrowUp' || e.key === 'k') { e.preventDefault(); box.scrollBy({ top: -box.clientHeight, behavior: 'smooth' }); } };
+  const stop = () => { au.pause(); au.src = ''; io.disconnect(); removeEventListener('popstate', stop); }; window._hooksStop = stop;
+  await more(); box.focus();
+}
 // Suno-style workspace next to the create form: your newest songs, updating live while they're made
 let wsT = null;
 async function workspace() {
@@ -327,8 +367,16 @@ async function library(tab = 'mine') {
     const drawPl = async () => { const { playlists } = await api('playlists'); $('#g').innerHTML = `<button class="plcard new" id="npl"><span>＋</span>New playlist</button>` + playlists.map(plCard).join(''); $('#npl').onclick = async () => { const n = prompt('Playlist name'); if (!n) return; try { await api('playlists', { body: { name: n } }); drawPl(); } catch (e) { toast(e.message); } }; };
     return drawPl();
   }
+  if (!$('#lf')) $('#g').insertAdjacentHTML('beforebegin', `<div class="lfilters" id="lf"><input type="search" id="lq" placeholder="Search titles, styles, lyrics" aria-label="Search library"><select id="lk" aria-label="Show"><option value="">All</option><option value="public">Public</option><option value="private">Private</option><option value="stems">With stems</option><option value="studio">Studio mixes</option><option value="edits">Edits & remixes</option></select><select id="ls" aria-label="Sort"><option value="new">Newest</option><option value="old">Oldest</option><option value="plays">Most played</option><option value="likes">Most liked</option><option value="title">Title A–Z</option></select></div>`);
+  let all = []; const filt = () => { const q = $('#lq').value.trim().toLowerCase(), k = $('#lk').value, so = $('#ls').value;
+    let L = all.filter(x => !q || [x.title, x.style, x.lyrics].join(' ').toLowerCase().includes(q));
+    if (k === 'public') L = L.filter(x => x.public); if (k === 'private') L = L.filter(x => !x.public); if (k === 'stems') L = L.filter(x => x.stems && x.stems.status === 'ready');
+    if (k === 'studio') L = L.filter(x => x.editType === 'studio'); if (k === 'edits') L = L.filter(x => x.editOf || x.remixOf || x.coverOf);
+    const cmp = { old: (a, b) => a.created - b.created, plays: (a, b) => b.plays - a.plays, likes: (a, b) => b.likes - a.likes, title: (a, b) => a.title.localeCompare(b.title) }[so]; if (cmp) L = L.slice().sort(cmp);
+    $('#g').innerHTML = grid(L, all.length ? 'Nothing matches.' : tab === 'liked' ? 'Songs you ♥ show up here.' : `No songs yet. <a href="/create" data-nav>Make your first one</a>.`); bindCards(L); };
+  ['#lq', '#lk', '#ls'].forEach(x => $(x).oninput = filt);
   const draw = async () => {
-    const { songs } = await api(tab === 'liked' ? 'liked' : 'songs'); if (location.pathname !== '/library') return;
+    const { songs } = await api(tab === 'liked' ? 'liked' : 'songs'); if (location.pathname !== '/library') return; all = songs; if ($('#lq').value || $('#lk').value || $('#ls').value !== 'new') { filt(); clearTimeout(pollT); if (songs.some(s => s.status === 'queued' || s.status === 'making')) pollT = setTimeout(draw, 4000); return; }
     $('#g').innerHTML = grid(songs, tab === 'liked' ? 'Songs you ♥ show up here.' : `No songs yet. <a href="/create" data-nav>Make your first one</a>.`); bindCards(songs);
     clearTimeout(pollT); if (songs.some(s => s.status === 'queued' || s.status === 'making')) pollT = setTimeout(draw, 4000);
   };
@@ -364,7 +412,7 @@ async function songPage(id) {
         <div class="dd"><button class="btn" data-dd aria-label="More">⋯</button><div class="ddm">
           <button id="stm"><b>🎛️ Get stems</b><small>Vocals, drums, bass, other</small></button><button id="vid"><b>🎬 Make video</b><small>Lyric video to share</small></button>
           <button id="mkpz"><b>👤 Make persona</b><small>Reuse this sound later</small></button><button id="apl"><b>＋ Add to playlist</b></button>
-          <a href="/audio/${s.id}.mp3?download" download><b>⬇ Download</b></a><button id="reuse"><b>↺ Reuse prompt</b></button>
+          <a href="/audio/${s.id}.mp3?download" download><b>⬇ Download</b></a>${s.public ? '<button id="emb"><b>&lt;/&gt; Embed</b><small>Put a player on your website</small></button>' : ''}<button id="reuse"><b>↺ Reuse prompt</b></button>
           ${s.mine ? `<button id="pubt"><b>${s.public ? '🔒 Make private' : '🌍 Make public'}</b></button><button id="ren"><b>✏️ Rename</b></button><button id="del" class="danger"><b>🗑 Delete</b></button>` : ''}</div></div>` : `<button class="btn small" id="reuse">Reuse prompt</button>${s.mine ? '<button class="btn small" id="del">Delete</button>' : ''}`}
         <span class="modelb">${s.model || 'Pro'}${s.length ? ' · ' + fmtT(s.length) : ''}</span></div><div id="stemsBox"></div>${lyr}<div id="cmts" class="cmts"></div></div></div>`;
   if (s.status === 'ready') { comments(s); drawStems(s); }
@@ -400,6 +448,10 @@ async function songPage(id) {
     };
     $('#stm').onclick = async () => { if (!me) return login(location.pathname); try { const j = await api(`songs/${s.id}/stems`, { body: {} }); s.stems = j.song.stems; drawStems(s); toast(s.stems.status === 'ready' ? 'Stems are ready below.' : 'Splitting stems… about a minute.'); } catch (e) { toast(e.message); } };
     $('#vid').onclick = () => lyricVideo(s);
+    if ($('#emb')) $('#emb').onclick = () => { const code = `<iframe src="${location.origin}/embed/${s.id}" width="100%" height="110" style="border:0;border-radius:12px;max-width:560px" loading="lazy" allow="autoplay" title="${esc(s.title)} on Songsmith"></iframe>`;
+      const m = document.createElement('div'); m.className = 'sheet'; m.innerHTML = `<div class="sheetcard" style="max-width:600px"><h3>Embed this song</h3><iframe src="/embed/${s.id}" width="100%" height="110" style="border:0;border-radius:12px" title="Preview"></iframe><textarea readonly rows="4" style="margin-top:10px">${esc(code)}</textarea><div class="row tight" style="margin-top:10px"><button class="btn go small" id="ecp">Copy code</button><button class="btn small" id="ecx">Close</button></div></div>`;
+      document.body.appendChild(m); m.querySelector('#ecx').onclick = () => m.remove(); m.onclick = e => { if (e.target === m) m.remove(); };
+      m.querySelector('#ecp').onclick = async () => { try { await navigator.clipboard.writeText(code); toast('Embed code copied'); } catch (_) { m.querySelector('textarea').select(); } }; };
     $('#rem').onclick = () => { if (!me) return login(location.pathname); if (confirm('Make a remastered version? Uses 1 song from today.')) edit('remaster', {}); };
     $('#addi').onclick = () => { if (!me) return login(location.pathname);
       const m = sheet(`<h3>Add instrumental</h3><p class="tips">Keeps the vocals and builds new music around them. Works best on a vocals-only track (get stems first).</p><label>Style of the music</label><input id="ais" type="text" maxlength="200" placeholder="${esc(s.style || 'acoustic pop, piano, strings')}" style="width:100%"><div class="row"><button class="btn go" id="aiGo">🎸 Add instrumental</button></div>`);
@@ -443,7 +495,8 @@ function route() {
   document.querySelectorAll('.side nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === p || (a.getAttribute('href') === '/studio' && p.startsWith('/studio'))));
   const m = p.match(/^\/song\/([\w-]+)/), u = p.match(/^\/u\/([a-z0-9_]{3,24})/), pl = p.match(/^\/p\/([\w-]+)/);
   if (!p.startsWith('/studio/') && window.studioLeave) studioLeave();
-  Promise.resolve().then(() => p.startsWith('/studio') ? studio() : m ? songPage(m[1]) : pl ? playlistPage(pl[1]) : u ? profile(u[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/search' ? search() : p === '/notifications' ? notifications() : p === '/login' ? login() : explore()).catch(e => toast(e.message));
+  if (window._hooksStop && p !== '/hooks') { window._hooksStop(); window._hooksStop = null; }
+  Promise.resolve().then(() => p === '/hooks' ? hooks() : p.startsWith('/studio') ? studio() : m ? songPage(m[1]) : pl ? playlistPage(pl[1]) : u ? profile(u[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/search' ? search() : p === '/notifications' ? notifications() : p === '/login' ? login() : explore()).catch(e => toast(e.message));
   if (me) api('me').then(j => { me = j; const c = document.querySelector('.credits'); if (c) c.textContent = `${me.left}/${me.daily} today`; badge(); }).catch(() => {});
   window.scrollTo(0, 0);
 }

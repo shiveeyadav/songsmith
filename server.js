@@ -204,7 +204,8 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; cha
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const userOf = req => { const t = (req.headers.authorization || '').replace(/^Bearer /, ''); const u = db.sessions[t]; return u && db.users[u] ? db.users[u] : null; };
 db.comments = db.comments || []; db.playlists = db.playlists || {}; db.projects = db.projects || {};
-const gens = new Map(); // studio AI clip jobs (in memory; the audio file is what lasts)
+const gens = new Map(), hits2 = new Map(); const limited2 = (k, max) => { const a = (hits2.get(k) || []).filter(t => Date.now() - t < 6e5); if (a.length >= max) return true; a.push(Date.now()); hits2.set(k, a); return false; };
+const gensX = gens; // studio AI clip jobs (in memory; the audio file is what lasts)
 function notify(to, n) { const u = db.users[to]; if (!u || to === n.from) return; (u.notes = u.notes || []).unshift({ at: Date.now(), read: false, ...n }); u.notes = u.notes.slice(0, 80); }
 const plPub = (pl, me) => ({ id: pl.id, name: pl.name, owner: pl.owner, public: pl.public !== false, mine: !!(me && me.name === pl.owner), created: pl.created, count: pl.songs.length,
   cover: (pl.songs.map(i => db.songs[i]).find(x => x && x.cover) || {}).cover ? '/cover/' + pl.songs.map(i => db.songs[i]).find(x => x && x.cover).cover : null, hue: (db.songs[pl.songs[0]] || {}).hue });
@@ -239,6 +240,12 @@ const server = http.createServer(async (req, res) => {
         const score = x => ((x.likes || []).length * 3 + (x.plays || 0)) / Math.pow((Date.now() - x.created) / 3.6e6 + 2, 0.35);
         return send(res, 200, { songs: list.sort((a, b) => score(b) - score(a)).slice(0, 50).map(x => pub(x, me)) });
       }
+      if (p === '/api/hooks') { // short-video style feed of song highlights: fresh, liked and a little random
+        const seen = new Set(String(url.searchParams.get('skip') || '').split(',').filter(Boolean));
+        const list = Object.values(db.songs).filter(x => x.status === 'ready' && x.public !== false && (x.duration || 0) >= 20 && !seen.has(x.id));
+        const sc = x => ((x.likes || []).length * 3 + (x.plays || 0) + 4) * (0.6 + Math.random()) / Math.pow((Date.now() - x.created) / 864e5 + 1, 0.3);
+        return send(res, 200, { songs: list.map(x => [sc(x), x]).sort((a, b) => b[0] - a[0]).slice(0, 12).map(([, x]) => ({ ...pub(x, me), lyrics: x.lyrics })) });
+      }
       const sim = p.match(/^\/api\/songs\/([\w-]+)\/similar$/);
       if (sim) { // song radio: public songs that share style words with this one
         const o = db.songs[sim[1]]; if (!o) return send(res, 404, { error: 'Song not found' }); const words = new Set(String(o.style || '').toLowerCase().split(/[^a-z0-9&-]+/).filter(w => w.length > 2));
@@ -272,6 +279,20 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/lyrics' && req.method === 'POST') {
         const idea = clean(b.idea, 500); if (!idea) return send(res, 400, { error: 'Tell me what the song is about.' });
         try { return send(res, 200, await writeSong(idea, clean(b.style, 300))); } catch (e) { return send(res, 200, { ...fallbackLyrics(idea), note: 'Used the simple song-writer: ' + e.message }); }
+      }
+      if (p === '/api/lyrics/assist' && req.method === 'POST') { // Suno-style lyric helper: rewrite lines, rhymes, add a section
+        const act = String(b.action || ''), lyr = clean(b.lyrics, 3000), sel = clean(b.selection, 600), style = clean(b.style, 200);
+        if (limited2(me.name, 40)) return send(res, 429, { error: 'Lots of requests: try again in a few minutes.' });
+        const asks = { rewrite: [`Rewrite these song lines so they sing better: same meaning, same number of lines, natural rhythm, fresh images. Only output the new lines.`, sel || lyr],
+          rhyme: [`Give 12 words or short phrases that rhyme with the last word of this text, for song lyrics. Output them on one line separated by commas, nothing else.`, sel || lyr.split('\n').filter(Boolean).pop() || ''],
+          verse: [`Write one more [Verse] for this song that fits its story, style and rhyme scheme. Start with the line [Verse]. Output only the verse.`, lyr],
+          chorus: [`Write a catchy [Chorus] for this song (4 lines, easy to sing, with a hook). Start with the line [Chorus]. Output only the chorus.`, lyr],
+          bridge: [`Write a short [Bridge] for this song that changes the mood a little before the last chorus. Start with the line [Bridge]. Output only the bridge.`, lyr],
+          translate: [`Translate these song lyrics into ${clean(b.lang, 30) || 'Hindi'}, keeping them singable and keeping the [Section] tags. Output only the lyrics.`, lyr] };
+        if (!asks[act] || !asks[act][1].trim()) return send(res, 400, { error: act in asks ? 'Write or select some lyrics first.' : 'Unknown action' });
+        if (!MM_KEY && !FAL_KEY) return send(res, 503, { error: 'The lyrics helper needs an AI key on the server.' });
+        try { const out = await chat('You are a skilled songwriter helping a user with their lyrics.' + (style ? ' Style: ' + style + '.' : ''), asks[act][0] + '\n\n---\n' + asks[act][1]); return send(res, 200, { text: String(out).trim().slice(0, 2000) }); }
+        catch (e) { return send(res, 502, { error: 'The lyrics helper is busy. Try again.' }); }
       }
       if (p === '/api/songs' && req.method === 'GET') return send(res, 200, { songs: Object.values(db.songs).filter(s => s.owner === me.name).sort((a, b) => b.created - a.created).map(s => pub(s, me)) });
       if (p === '/api/songs' && req.method === 'POST') {
@@ -456,6 +477,22 @@ const server = http.createServer(async (req, res) => {
     }
     // static files; every other path (/, /song/:id, /create, /library) is the app
     let f = path.normalize(path.join(PUB, p));
+    const emb = p.match(/^\/embed\/([\w-]+)$/);
+    if (emb) { // a small player other sites can put in an iframe
+      const x = db.songs[emb[1]]; const e = v => String(v || '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+      if (!x || x.status !== 'ready' || x.public === false) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('Song not found'); }
+      const h = x.hue ?? 280, art = x.cover ? `<img src="/cover/${e(x.cover)}" alt="">` : `<div class="g" style="background:conic-gradient(from ${h}deg,hsl(${h} 70% 40%),hsl(${(h + 40) % 360} 80% 50%),hsl(${(h + 300) % 360} 70% 35%),hsl(${h} 70% 40%))"></div>`;
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Security-Policy': "frame-ancestors *" });
+      return res.end(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(x.title)} · Songsmith</title><style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.3 Inter,system-ui,sans-serif;background:#170e1f;color:#f4ecf7;height:100vh;display:flex;align-items:center}
+.w{display:flex;gap:12px;align-items:center;padding:10px;width:100%}.a{width:84px;height:84px;border-radius:10px;overflow:hidden;flex:none;position:relative}.a img,.a .g{width:100%;height:100%;object-fit:cover;display:block}
+button{width:48px;height:48px;border-radius:50%;border:0;background:#ff8a3d;color:#2a1206;font-size:18px;cursor:pointer;flex:none}.m{flex:1;min-width:0}.t{font-weight:700;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s{color:#b4a3c4;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.bar{height:6px;background:#3d2b52;border-radius:3px;margin-top:8px;cursor:pointer}.bar i{display:block;height:100%;width:0;background:#ff8a3d;border-radius:3px}
+a{color:#6ef2c4;font-size:12px;text-decoration:none}</style></head><body><div class="w"><div class="a">${art}</div><button id="b" aria-label="Play">▶</button><div class="m"><div class="t">${e(x.title)}</div><div class="s">@${e(x.owner)} · ${e((x.style || '').slice(0, 80))}</div>
+<div class="bar" id="r"><i id="f"></i></div><a href="/song/${x.id}" target="_blank" rel="noopener">Listen on Songsmith ↗</a></div></div><audio id="au" src="/audio/${x.id}.mp3" preload="none"></audio>
+<script>const a=document.getElementById('au'),b=document.getElementById('b');b.onclick=()=>a.paused?a.play():a.pause();a.onplay=a.onpause=()=>b.textContent=a.paused?'▶':'❚❚';a.ontimeupdate=()=>document.getElementById('f').style.width=(100*a.currentTime/(a.duration||1))+'%';document.getElementById('r').onclick=e=>{const r=e.currentTarget.getBoundingClientRect();if(a.duration)a.currentTime=a.duration*(e.clientX-r.left)/r.width};a.addEventListener('play',()=>fetch('/api/songs/${x.id}/play',{method:'POST'}),{once:true})</script></body></html>`);
+    }
+    if (p === '/manifest.webmanifest') { res.writeHead(200, { 'Content-Type': 'application/manifest+json' }); return res.end(JSON.stringify({ name: 'Songsmith', short_name: 'Songsmith', start_url: '/', display: 'standalone', background_color: '#170e1f', theme_color: '#170e1f', icons: [{ src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }] })); }
     if (!f.startsWith(PUB) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) f = path.join(PUB, 'index.html');
     const ext = path.extname(f); let buf = fs.readFileSync(f);
     if (ext === '.html') buf = Buffer.from(buf.toString().replace(/(src|href)="(\/[\w./-]+\.(?:js|css))"/g, `$1="$2?v=${ASSET_V}"`)); // new deploys never load stale scripts
