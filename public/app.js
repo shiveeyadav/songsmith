@@ -420,7 +420,7 @@ async function songPage(id) {
         <div class="dd"><button class="btn" data-dd aria-label="More">⋯</button><div class="ddm">
           <button id="stm"><b>🎛️ Get stems</b><small>Vocals, drums, bass, other</small></button><button id="vid"><b>🎬 Make video</b><small>Lyric video to share</small></button>
           <button id="mkpz"><b>👤 Make persona</b><small>Reuse this sound later</small></button><button id="apl"><b>＋ Add to playlist</b></button>
-          <a href="/audio/${s.id}.mp3?download" download><b>⬇ Download</b></a>${s.mine ? '<button id="mvws"><b>📁 Move to workspace</b><small>Organise your library</small></button>' : ''}${s.public ? '<button id="emb"><b>&lt;/&gt; Embed</b><small>Put a player on your website</small></button>' : ''}<button id="reuse"><b>↺ Reuse prompt</b></button>
+          <a href="/audio/${s.id}.mp3?download" download><b>⬇ Download MP3</b></a><button id="wav"><b>⬇ Download WAV</b><small>${me && me.plan !== 'free' ? 'Studio quality' : 'Pro and Premier'}</small></button>${s.mine ? '<button id="mvws"><b>📁 Move to workspace</b><small>Organise your library</small></button>' : ''}${s.public ? '<button id="emb"><b>&lt;/&gt; Embed</b><small>Put a player on your website</small></button>' : ''}<button id="reuse"><b>↺ Reuse prompt</b></button>
           ${s.mine ? `<button id="pubt"><b>${s.public ? '🔒 Make private' : '🌍 Make public'}</b></button><button id="ren"><b>✏️ Rename</b></button><button id="del" class="danger"><b>🗑 Delete</b></button>` : ''}</div></div>` : `<button class="btn small" id="reuse">Reuse prompt</button>${s.mine ? '<button class="btn small" id="del">Delete</button>' : ''}`}
         <span class="modelb">${s.model || 'Pro'}${s.length ? ' · ' + fmtT(s.length) : ''}</span></div><div id="stemsBox"></div>${lyr}<div id="cmts" class="cmts"></div></div></div>`;
   if (s.status === 'ready') { comments(s); drawStems(s); }
@@ -456,6 +456,7 @@ async function songPage(id) {
     };
     $('#stm').onclick = async () => { if (!me) return login(location.pathname); try { const j = await api(`songs/${s.id}/stems`, { body: {} }); s.stems = j.song.stems; drawStems(s); toast(s.stems.status === 'ready' ? 'Stems are ready below.' : 'Splitting stems… about a minute.'); } catch (e) { toast(e.message); } };
     $('#vid').onclick = () => lyricVideo(s);
+    if ($('#wav')) $('#wav').onclick = () => (me && me.plan !== 'free' ? downloadWav(s) : (toast('WAV downloads come with Pro and Premier.'), go('/plans')));
     if ($('#mvws')) $('#mvws').onclick = async () => { const { workspaces } = await api('workspaces');
       const m = document.createElement('div'); m.className = 'sheet'; m.innerHTML = `<div class="sheetcard" style="max-width:420px"><h3>Move "${esc(s.title)}" to</h3><div class="wsrow">${['<button data-to="">📂 No workspace</button>', ...workspaces.map(w => `<button data-to="${w.id}" class="${s.ws === w.id ? 'on' : ''}">📁 ${esc(w.name)}</button>`)].join('')}<button data-tonew>＋ New</button></div><button class="btn small" id="mvx" style="margin-top:12px">Cancel</button></div>`;
       document.body.appendChild(m); m.querySelector('#mvx').onclick = () => m.remove();
@@ -502,7 +503,7 @@ async function plans() {
   if (paid && me) { try { await api('billing/confirm', { body: { session: paid } }); await loadMe(); toast('Welcome to ' + (me.plan === 'premier' ? 'Premier' : 'Pro') + '! Your songs are topped up.'); } catch (e) { toast(e.message); } history.replaceState(null, '', '/plans'); }
   const { plans: P, currency, payments } = await api('plans'), cur = me ? me.plan : 'free';
   const money = n => new Intl.NumberFormat(undefined, { style: 'currency', currency: currency.toUpperCase(), maximumFractionDigits: 0 }).format(n);
-  const perks = { free: ['All tools: Create, Studio, Extend, Cover, Stems', 'Two versions each time', 'Personal use only'], pro: ['Everything in Free', 'Commercial use of new songs', 'Cancel any time'], premier: ['Everything in Pro', `${Math.round(P[2].songs / P[1].songs)}× the songs of Pro`, 'Lowest price per song'] };
+  const perks = { free: ['All tools: Create, Studio, Extend, Cover, Stems', 'Two versions each time', 'Personal use only'], pro: ['Everything in Free', 'Commercial use of new songs', 'WAV downloads (studio quality)', 'Cancel any time'], premier: ['Everything in Pro', `${Math.round(P[2].songs / P[1].songs)}× the songs of Pro`, 'Lowest price per song'] };
   $('#view').innerHTML = `<h1>Plans</h1><p class="lead">Make more music. Change or cancel any time.</p>
     ${me && me.plan !== 'free' ? `<p class="tips">You're on <b>${me.plan === 'pro' ? 'Pro' : 'Premier'}</b> until ${new Date(me.planUntil).toLocaleDateString()} (renews automatically). ${me.canManage ? '<button class="btn small" id="manage">Manage billing</button>' : ''}</p>` : ''}
     <div class="plans">${P.map(p => `<div class="plan ${p.id === cur ? 'cur' : ''} ${p.id === 'pro' ? 'pop' : ''}">${p.id === 'pro' ? '<span class="badge">Most popular</span>' : ''}<h2>${p.name}</h2>
@@ -512,6 +513,20 @@ async function plans() {
     <p class="tips">Songs made on a paid plan can be used commercially (YouTube, streaming, ads). Free songs are for personal use.</p>`;
   $$c('[data-plan]').forEach(b => b.onclick = async () => { if (!me) return login('/plans'); b.disabled = true; try { const j = await api('billing/checkout', { body: { plan: b.dataset.plan } }); location.href = j.url; } catch (e) { toast(e.message); b.disabled = false; } });
   if ($('#manage')) $('#manage').onclick = async () => { try { const j = await api('billing/portal', { body: {} }); location.href = j.url; } catch (e) { toast(e.message); } };
+}
+// lossless WAV (16-bit, 44.1/48 kHz) made in the browser from the song's audio, like Suno's WAV download on paid plans
+async function downloadWav(s) {
+  toast('Preparing WAV…');
+  try {
+    const buf = await (await fetch('/audio/' + s.id + '.mp3')).arrayBuffer(), ac = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(2, 44100, 44100);
+    const au = await ac.decodeAudioData(buf), ch = Math.min(2, au.numberOfChannels), n = au.length, sr = au.sampleRate, out = new DataView(new ArrayBuffer(44 + n * ch * 2));
+    const w = (o, str) => [...str].forEach((c, i) => out.setUint8(o + i, c.charCodeAt(0)));
+    w(0, 'RIFF'); out.setUint32(4, 36 + n * ch * 2, true); w(8, 'WAVE'); w(12, 'fmt '); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, ch, true);
+    out.setUint32(24, sr, true); out.setUint32(28, sr * ch * 2, true); out.setUint16(32, ch * 2, true); out.setUint16(34, 16, true); w(36, 'data'); out.setUint32(40, n * ch * 2, true);
+    const data = [...Array(ch)].map((_, c) => au.getChannelData(c)); let o = 44;
+    for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) { const v = Math.max(-1, Math.min(1, data[c][i])); out.setInt16(o, v < 0 ? v * 0x8000 : v * 0x7fff, true); o += 2; }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([out], { type: 'audio/wav' })); a.download = (s.title || 'song').replace(/[^\w\- ]/g, '') + '.wav'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (e) { toast('Could not make the WAV. Try again.'); }
 }
 async function loadMe() {
   me = null; if (token) try { me = await api('me'); window._daily = me.daily; } catch (_) {}
