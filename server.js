@@ -320,7 +320,13 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/billing/portal' && req.method === 'POST') { // Stripe's own page to change card, switch plan or cancel
         if (!STRIPE || !me.customer) return send(res, 400, { error: 'No paid plan to manage.' });
         const base = PUBLIC_URL || `${(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;
-        try { const j = await stripe('billing_portal/sessions', { customer: me.customer, return_url: base + '/plans' }); return send(res, 200, { url: j.url }); } catch (e) { return send(res, 502, { error: e.message }); }
+        const open = () => stripe('billing_portal/sessions', { customer: me.customer, return_url: base + '/plans', ...(db.portalConfig ? { configuration: db.portalConfig } : {}) });
+        try { let j; try { j = await open(); } catch (e) { if (db.portalConfig || !/configuration/i.test(e.message)) throw e;
+            // first use: set up Stripe's billing page ourselves (change card, see invoices, cancel at period end)
+            const c = await stripe('billing_portal/configurations', { 'business_profile[headline]': 'Manage your Songsmith plan', 'features[payment_method_update][enabled]': 'true', 'features[invoice_history][enabled]': 'true',
+              'features[subscription_cancel][enabled]': 'true', 'features[subscription_cancel][mode]': 'at_period_end', 'features[customer_update][enabled]': 'true', 'features[customer_update][allowed_updates][0]': 'email' });
+            db.portalConfig = c.id; save(); j = await open(); }
+          return send(res, 200, { url: j.url }); } catch (e) { return send(res, 502, { error: e.message }); }
       }
       if (p === '/api/logout') { delete db.sessions[(req.headers.authorization || '').slice(7)]; save(); return send(res, 200, { ok: true }); }
       if (p === '/api/lyrics' && req.method === 'POST') {
