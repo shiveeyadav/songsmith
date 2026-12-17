@@ -200,7 +200,7 @@ function create(mode) {
   const model = localStorage.getItem('ss_model') || 'pro';
   $('#view').innerHTML = `<div class="create"><div class="card"><div class="row between"><h1 class="ch1">Create</h1><div class="dd"><button class="btn small modelpick" data-dd>${model === 'studio' && me.studio ? 'Studio' : 'Pro'} ▾</button><div class="ddm right">
         <button data-model="pro"><b>Pro</b><small>Best vocals and lyrics, about 2 minutes</small></button>${me.studio ? '<button data-model="studio"><b>Studio</b><small>Pick length (up to 4 min), BPM and key</small></button>' : ''}</div></div></div>
-      <p class="lead small">${me.left} of ${me.daily} songs left today · each create makes two versions.</p>
+      <p class="lead small">${quota(true)} · each create makes two versions.${me.plan === 'free' ? ' <a href="/plans" data-nav>Get more songs</a>' : ''}</p>
       <div class="seg"><button data-m="simple" class="${mode === 'simple' ? 'on' : ''}">Simple</button><button data-m="custom" class="${mode === 'custom' ? 'on' : ''}">Custom</button><button data-m="audio" class="${mode === 'audio' ? 'on' : ''}">🎙️ Audio</button></div>
       ${mode === 'audio' ? `
         <label>Your audio <small>upload an MP3/WAV, or hum or sing a tune (up to 12 MB)</small></label>
@@ -360,7 +360,7 @@ function badge() { const n = $('#navN'); if (n) n.innerHTML = 'Notifications' + 
 
 async function library(tab = 'mine') {
   if (!me) return login('/library');
-  $('#view').innerHTML = `<h1>Library</h1><p class="lead">${me.left} of ${me.daily} songs left today.</p>
+  $('#view').innerHTML = `<h1>Library</h1><p class="lead">${quota(true)}.</p>
     <div class="seg"><button data-t="mine" class="${tab === 'mine' ? 'on' : ''}">My songs</button><button data-t="liked" class="${tab === 'liked' ? 'on' : ''}">Liked</button><button data-t="playlists" class="${tab === 'playlists' ? 'on' : ''}">Playlists</button></div><div class="grid" id="g"><p class="empty">Loading…</p></div>`;
   document.querySelectorAll('[data-t]').forEach(b => b.onclick = () => library(b.dataset.t));
   if (tab === 'playlists') {
@@ -495,10 +495,28 @@ function login(next = '/') {
   const go2 = async path => { try { const j = await api(path, { body: { name: $('#u').value, password: $('#p').value } }); token = j.token; localStorage.setItem('ss_token', token); await loadMe(); go(next === '/login' ? '/' : next); } catch (e) { $('#err').textContent = e.message; } };
   $('#reg').onclick = () => go2('register'); $('#af').onsubmit = e => { e.preventDefault(); go2('login'); };
 }
+const quota = long => { const per = me.per === 'month' ? 'this month' : 'today'; return long ? `${me.left} of ${me.allowance} songs left ${per}` : `${me.left}/${me.allowance} ${per}`; };
+// ---------- plans: Free, Pro, Premier (monthly, paid with Stripe) ----------
+async function plans() {
+  const q = new URLSearchParams(location.search), paid = q.get('paid');
+  if (paid && me) { try { await api('billing/confirm', { body: { session: paid } }); await loadMe(); toast('Welcome to ' + (me.plan === 'premier' ? 'Premier' : 'Pro') + '! Your songs are topped up.'); } catch (e) { toast(e.message); } history.replaceState(null, '', '/plans'); }
+  const { plans: P, currency, payments } = await api('plans'), cur = me ? me.plan : 'free';
+  const money = n => new Intl.NumberFormat(undefined, { style: 'currency', currency: currency.toUpperCase(), maximumFractionDigits: 0 }).format(n);
+  const perks = { free: ['All tools: Create, Studio, Extend, Cover, Stems', 'Two versions each time', 'Personal use only'], pro: ['Everything in Free', 'Commercial use of new songs', 'Cancel any time'], premier: ['Everything in Pro', `${Math.round(P[2].songs / P[1].songs)}× the songs of Pro`, 'Lowest price per song'] };
+  $('#view').innerHTML = `<h1>Plans</h1><p class="lead">Make more music. Change or cancel any time.</p>
+    ${me && me.plan !== 'free' ? `<p class="tips">You're on <b>${me.plan === 'pro' ? 'Pro' : 'Premier'}</b> until ${new Date(me.planUntil).toLocaleDateString()} (renews automatically). ${me.canManage ? '<button class="btn small" id="manage">Manage billing</button>' : ''}</p>` : ''}
+    <div class="plans">${P.map(p => `<div class="plan ${p.id === cur ? 'cur' : ''} ${p.id === 'pro' ? 'pop' : ''}">${p.id === 'pro' ? '<span class="badge">Most popular</span>' : ''}<h2>${p.name}</h2>
+      <p class="price">${money(p.price)}<small>${p.price ? '/month' : ' forever'}</small></p><p class="songs"><b>${p.songs.toLocaleString()}</b> songs a ${p.per}</p>
+      <ul>${perks[p.id].map(x => `<li>${x}</li>`).join('')}</ul>
+      ${p.id === cur ? '<button class="btn" disabled>Your plan</button>' : p.id === 'free' ? '' : `<button class="btn go" data-plan="${p.id}" ${payments ? '' : 'disabled'}>${payments ? 'Get ' + p.name : 'Coming soon'}</button>`}</div>`).join('')}</div>
+    <p class="tips">Songs made on a paid plan can be used commercially (YouTube, streaming, ads). Free songs are for personal use.</p>`;
+  $$c('[data-plan]').forEach(b => b.onclick = async () => { if (!me) return login('/plans'); b.disabled = true; try { const j = await api('billing/checkout', { body: { plan: b.dataset.plan } }); location.href = j.url; } catch (e) { toast(e.message); b.disabled = false; } });
+  if ($('#manage')) $('#manage').onclick = async () => { try { const j = await api('billing/portal', { body: {} }); location.href = j.url; } catch (e) { toast(e.message); } };
+}
 async function loadMe() {
   me = null; if (token) try { me = await api('me'); window._daily = me.daily; } catch (_) {}
   badge();
-  $('#who').innerHTML = me ? `<a href="/u/${esc(me.name)}" data-nav>@${esc(me.name)}</a><span class="credits">${me.left}/${me.daily} today</span><button id="out">Log out</button>` : `<a class="btn small" href="/login" data-nav>Log in</a>`;
+  $('#who').innerHTML = me ? `<a href="/u/${esc(me.name)}" data-nav>@${esc(me.name)}</a><span class="credits">${quota()}</span><a class="plantag ${me.plan}" href="/plans" data-nav>${me.plan === 'free' ? '⚡ Upgrade' : (me.plan === 'pro' ? 'Pro' : 'Premier') + ' plan'}</a><button id="out">Log out</button>` : `<a class="btn small" href="/login" data-nav>Log in</a>`;
   if ($('#out')) $('#out').onclick = async () => { try { await api('logout', { body: {} }); } catch (_) {} token = ''; localStorage.removeItem('ss_token'); loadMe(); go('/'); };
 }
 
@@ -510,8 +528,8 @@ function route() {
   const m = p.match(/^\/song\/([\w-]+)/), u = p.match(/^\/u\/([a-z0-9_]{3,24})/), pl = p.match(/^\/p\/([\w-]+)/);
   if (!p.startsWith('/studio/') && window.studioLeave) studioLeave();
   if (window._hooksStop && p !== '/hooks') { window._hooksStop(); window._hooksStop = null; }
-  Promise.resolve().then(() => p === '/hooks' ? hooks() : p.startsWith('/studio') ? studio() : m ? songPage(m[1]) : pl ? playlistPage(pl[1]) : u ? profile(u[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/search' ? search() : p === '/notifications' ? notifications() : p === '/login' ? login() : explore()).catch(e => toast(e.message));
-  if (me) api('me').then(j => { me = j; const c = document.querySelector('.credits'); if (c) c.textContent = `${me.left}/${me.daily} today`; badge(); }).catch(() => {});
+  Promise.resolve().then(() => p === '/plans' ? plans() : p === '/hooks' ? hooks() : p.startsWith('/studio') ? studio() : m ? songPage(m[1]) : pl ? playlistPage(pl[1]) : u ? profile(u[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/search' ? search() : p === '/notifications' ? notifications() : p === '/login' ? login() : explore()).catch(e => toast(e.message));
+  if (me) api('me').then(j => { me = j; const c = document.querySelector('.credits'); if (c) c.textContent = quota(); badge(); }).catch(() => {});
   window.scrollTo(0, 0);
 }
 document.addEventListener('click', e => { const a = e.target.closest('a[data-nav]'); if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); go(a.getAttribute('href')); } });

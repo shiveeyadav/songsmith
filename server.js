@@ -209,9 +209,30 @@ const gensX = gens; // studio AI clip jobs (in memory; the audio file is what la
 function notify(to, n) { const u = db.users[to]; if (!u || to === n.from) return; (u.notes = u.notes || []).unshift({ at: Date.now(), read: false, ...n }); u.notes = u.notes.slice(0, 80); }
 const plPub = (pl, me) => ({ id: pl.id, name: pl.name, owner: pl.owner, public: pl.public !== false, mine: !!(me && me.name === pl.owner), created: pl.created, count: pl.songs.length,
   cover: (pl.songs.map(i => db.songs[i]).find(x => x && x.cover) || {}).cover ? '/cover/' + pl.songs.map(i => db.songs[i]).find(x => x && x.cover).cover : null, hue: (db.songs[pl.songs[0]] || {}).hue });
-const pub = (s, me) => ({ id: s.id, title: s.title || 'Writing your song…', style: s.style, lyrics: s.lyrics, instrumental: !!s.instrumental, status: s.status, error: s.status === 'failed' ? s.error : undefined,
+const pub = (s, me) => ({ commercial: !!s.paid, id: s.id, title: s.title || 'Writing your song…', style: s.style, lyrics: s.lyrics, instrumental: !!s.instrumental, status: s.status, error: s.status === 'failed' ? s.error : undefined,
   owner: s.owner, ws: me && me.name === s.owner ? s.ws || null : undefined, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine, cover: s.cover ? '/cover/' + s.cover : null, comments: db.comments.filter(c => c.song === s.id).length, take: s.take, group: s.group, idea: s.idea, remixOf: s.remixOf, coverOf: s.coverOf, editOf: s.editOf, editType: s.editKind || (s.job && s.job.type), model: s.model === 'ace15' ? 'Studio' : 'Pro', length: s.length, editOfTitle: s.editOf && db.songs[s.editOf] ? db.songs[s.editOf].title : undefined, stems: s.stems ? { status: s.stems.status, files: s.stems.files, error: s.stems.error } : undefined, fromUpload: !!s.fromUpload, coverOfTitle: s.coverOf && db.songs[s.coverOf] ? db.songs[s.coverOf].title : undefined });
 const usedToday = u => (u.day === today() ? u.made : 0);
+// Plans like Suno: Free has a daily limit; Pro and Premier are monthly subscriptions (Stripe) with a bigger monthly allowance and commercial use.
+const STRIPE = process.env.STRIPE_SECRET_KEY || '', CURRENCY = (process.env.CURRENCY || 'usd').toLowerCase();
+const PLANS = { free: { name: 'Free', price: 0, songs: DAILY, per: 'day' },
+  pro: { name: 'Pro', price: +(process.env.PRO_PRICE || 10), songs: +(process.env.PRO_SONGS || 500), per: 'month' },
+  premier: { name: 'Premier', price: +(process.env.PREMIER_PRICE || 30), songs: +(process.env.PREMIER_SONGS || 2000), per: 'month' } };
+const month = () => new Date().toISOString().slice(0, 7);
+const planOf = u => (u.plan && PLANS[u.plan] && (u.planUntil || 0) > Date.now() ? u.plan : 'free');
+const usedMonth = u => (u.mon === month() ? u.mMade || 0 : 0);
+const left = u => { const p = planOf(u); return Math.max(0, p === 'free' ? DAILY - usedToday(u) : PLANS[p].songs - usedMonth(u)); };
+const use = (u, n) => { if (u.day !== today()) { u.day = today(); u.made = 0; } u.made += n; if (u.mon !== month()) { u.mon = month(); u.mMade = 0; } u.mMade = (u.mMade || 0) + n; };
+const noneLeft = u => planOf(u) === 'free' ? `You've used your ${DAILY} free songs today. Come back tomorrow, or upgrade for more.` : `You've used this month's ${PLANS[planOf(u)].songs} songs. Upgrade to Premier for more.`;
+async function stripe(pathname, form) {
+  const r = await fetch((process.env.STRIPE_API || 'https://api.stripe.com/v1/') + pathname, { method: form ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + STRIPE, ...(form ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}) }, body: form ? new URLSearchParams(form) : undefined });
+  const j = await r.json(); if (!r.ok) throw new Error((j.error && j.error.message) || 'Payment service error'); return j;
+}
+const periodEnd = sub => 1000 * (sub.current_period_end || (sub.items && sub.items.data && sub.items.data[0] && sub.items.data[0].current_period_end) || 0);
+async function refreshPlan(u) { // a paid plan that has run out: check Stripe once an hour whether it renewed
+  if (!STRIPE || !u.sub || planOf(u) !== 'free' || Date.now() - (u.subChecked || 0) < 36e5) return;
+  u.subChecked = Date.now();
+  try { const sub = await stripe('subscriptions/' + encodeURIComponent(u.sub)); if (['active', 'trialing'].includes(sub.status)) u.planUntil = periodEnd(sub) + 36e5 * 6; else if (sub.status === 'canceled') u.sub = null; save(); } catch (_) {}
+}
 const rate = new Map(); // login attempts per IP
 async function body(req, lim = 64e3) { let n = 0; const chunks = []; for await (const c of req) { n += c.length; if (n > lim) throw new Error('too big'); chunks.push(c); } try { return JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { return {}; } }
 
@@ -223,6 +244,7 @@ const server = http.createServer(async (req, res) => {
     if (p.startsWith('/api/')) {
       const me = userOf(req), b = (req.method === 'POST' || req.method === 'PATCH') && p !== '/api/upload' ? await body(req, p.startsWith('/api/projects/') ? 450e3 : 64e3) : {};
       const base = PUBLIC_URL || `${(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;
+      if (p === '/api/plans') return send(res, 200, { plans: Object.entries(PLANS).map(([id, p]) => ({ id, ...p })), currency: CURRENCY, payments: !!STRIPE });
       if (p === '/api/health') return send(res, 200, { ok: true, engine: ENGINE, model: ENGINE === 'fal' ? FAL_MODEL : ENGINE === 'minimax' ? MM_MUSIC : null, lyricsAI: !!(MM_KEY || FAL_KEY), covers: !!FAL_KEY, daily: DAILY });
       if (p === '/api/register' || p === '/api/login') {
         const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress, r0 = rate.get(ip) || []; const recent = r0.filter(t => Date.now() - t < 6e5);
@@ -274,7 +296,32 @@ const server = http.createServer(async (req, res) => {
         const U = db.users[um[1]]; return send(res, 200, { name: um[1], since: U.created, followers: Object.values(db.users).filter(x => (x.follows || []).includes(um[1])).length, following: (U.follows || []).length, iFollow: !!(me && (me.follows || []).includes(um[1])), playlists: Object.values(db.playlists).filter(pl => pl.owner === um[1] && pl.public !== false && pl.songs.length).map(pl => plPub(pl, me)), plays: list.reduce((n, s) => n + (s.plays || 0), 0), likes: list.reduce((n, s) => n + (s.likes || []).length, 0), songs: list.map(s => pub(s, me)) }); }
       if (!me) return send(res, 401, { error: 'Please log in.' });
       if (p === '/api/liked') return send(res, 200, { songs: Object.values(db.songs).filter(s => (s.likes || []).includes(me.name) && s.status === 'ready').sort((a, b) => b.created - a.created).map(s => pub(s, me)) });
-      if (p === '/api/me') return send(res, 200, { name: me.name, left: Math.max(0, DAILY - usedToday(me)), daily: DAILY, engine: ENGINE, unread: (me.notes || []).filter(n => !n.read).length, studio: !!FAL_KEY });
+      if (p === '/api/me') { await refreshPlan(me); return send(res, 200, { name: me.name, left: left(me), daily: DAILY, plan: planOf(me), planUntil: planOf(me) === 'free' ? null : me.planUntil, allowance: PLANS[planOf(me)].songs, per: PLANS[planOf(me)].per, canManage: !!(STRIPE && me.customer), engine: ENGINE, unread: (me.notes || []).filter(n => !n.read).length, studio: !!FAL_KEY }); }
+      if (p === '/api/billing/checkout' && req.method === 'POST') { // start a Pro or Premier subscription with Stripe Checkout
+        const plan = b.plan === 'premier' ? 'premier' : b.plan === 'pro' ? 'pro' : null; if (!plan) return send(res, 400, { error: 'Pick a plan.' });
+        if (!STRIPE) return send(res, 400, { error: 'Paid plans are not switched on yet.' });
+        if (planOf(me) === plan) return send(res, 400, { error: `You are already on ${PLANS[plan].name}.` });
+        if (me.sub && planOf(me) !== 'free') return send(res, 400, { error: 'Change or cancel your current plan from Manage billing first.' });
+        const base = PUBLIC_URL || `${(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;
+        try { const j = await stripe('checkout/sessions', { mode: 'subscription', success_url: base + '/plans?paid={CHECKOUT_SESSION_ID}', cancel_url: base + '/plans', client_reference_id: me.name, 'metadata[user]': me.name, 'metadata[plan]': plan,
+            ...(me.customer ? { customer: me.customer } : {}), 'line_items[0][quantity]': '1', 'line_items[0][price_data][currency]': CURRENCY, 'line_items[0][price_data][unit_amount]': String(Math.round(PLANS[plan].price * 100)),
+            'line_items[0][price_data][recurring][interval]': 'month', 'line_items[0][price_data][product_data][name]': `Songsmith ${PLANS[plan].name}` });
+          return send(res, 200, { url: j.url }); } catch (e) { return send(res, 502, { error: e.message }); }
+      }
+      if (p === '/api/billing/confirm' && req.method === 'POST') { // back from Stripe: check the payment with Stripe itself before switching the plan on
+        if (!STRIPE) return send(res, 400, { error: 'Paid plans are off.' }); const sid = clean(b.session, 200); if (!/^cs_[\w]+$/.test(sid)) return send(res, 400, { error: 'Bad payment id.' });
+        try { const j = await stripe('checkout/sessions/' + encodeURIComponent(sid) + '?expand[]=subscription');
+          if (j.status !== 'complete' || (j.metadata || {}).user !== me.name || !j.subscription) return send(res, 400, { error: 'Payment not completed.' });
+          const sub = typeof j.subscription === 'string' ? await stripe('subscriptions/' + j.subscription) : j.subscription;
+          me.plan = j.metadata.plan === 'premier' ? 'premier' : 'pro'; me.sub = sub.id; me.customer = j.customer; me.planUntil = periodEnd(sub) + 36e5 * 6; me.subChecked = Date.now();
+          if (me.mon !== month()) { me.mon = month(); me.mMade = 0; } save(); return send(res, 200, { plan: me.plan, left: left(me) });
+        } catch (e) { return send(res, 502, { error: e.message }); }
+      }
+      if (p === '/api/billing/portal' && req.method === 'POST') { // Stripe's own page to change card, switch plan or cancel
+        if (!STRIPE || !me.customer) return send(res, 400, { error: 'No paid plan to manage.' });
+        const base = PUBLIC_URL || `${(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;
+        try { const j = await stripe('billing_portal/sessions', { customer: me.customer, return_url: base + '/plans' }); return send(res, 200, { url: j.url }); } catch (e) { return send(res, 502, { error: e.message }); }
+      }
       if (p === '/api/logout') { delete db.sessions[(req.headers.authorization || '').slice(7)]; save(); return send(res, 200, { ok: true }); }
       if (p === '/api/lyrics' && req.method === 'POST') {
         const idea = clean(b.idea, 500); if (!idea) return send(res, 400, { error: 'Tell me what the song is about.' });
@@ -300,7 +347,7 @@ const server = http.createServer(async (req, res) => {
         // remix: a new take of an existing song (same lyrics and style)
         if (b.remixOf) { const o = db.songs[b.remixOf]; if (!o || (o.public === false && o.owner !== me.name)) return send(res, 404, { error: 'Song not found' }); const newStyle = clean(b.coverStyle, 250); Object.assign(b, { mode: 'custom', title: o.title, style: newStyle || o.style, lyrics: o.lyrics, instrumental: o.instrumental }); }
         const versions = b.versions === 1 ? 1 : 2; // like Suno, each create gives two takes to pick from
-        if (usedToday(me) + versions > DAILY) return send(res, 429, { error: usedToday(me) >= DAILY ? `You've made ${DAILY} songs today. Come back tomorrow!` : 'Only 1 song left today: switch to 1 version.' });
+        if (left(me) < versions) return send(res, 429, { error: left(me) < 1 ? noneLeft(me) : 'Only 1 song left: switch to 1 version.' });
         const custom = b.mode === 'custom', instrumental = !!b.instrumental;
         // advanced options become part of the style prompt
         const extras = [], ex = clean(b.exclude, 100);
@@ -308,15 +355,15 @@ const server = http.createServer(async (req, res) => {
         if (ex) extras.push('no ' + ex.split(/\s*,\s*/).filter(Boolean).join(', no '));
         const extra = extras.join(', '), userStyle = clean(b.style, 300);
         const style = b.mode === 'custom' ? [userStyle, extra].filter(Boolean).join(', ') : userStyle;
-        const base = { owner: me.name, created: Date.now(), status: 'queued', public: b.public !== false, group: id(6), hue: Math.floor(Math.random() * 360),
+        const base = { paid: planOf(me) !== 'free' || undefined, owner: me.name, created: Date.now(), status: 'queued', public: b.public !== false, group: id(6), hue: Math.floor(Math.random() * 360),
           idea: clean(b.idea, 500), title: clean(b.title, 80), style: style.slice(0, 300), extra: b.mode === 'custom' ? '' : extra, lyrics: clean(b.lyrics, 3000), instrumental, plays: 0, model: b.model === 'studio' && FAL_KEY ? 'ace15' : undefined, length: b.model === 'studio' ? Math.max(30, Math.min(240, Math.round(+b.length || 120))) : undefined, bpm: b.model === 'studio' && +b.bpm >= 40 && +b.bpm <= 220 ? Math.round(+b.bpm) : undefined, key: b.model === 'studio' ? clean(b.key, 12) || undefined : undefined, weird: Math.max(0, Math.min(100, Math.round(+b.weird || 50))), remixOf: b.remixOf || undefined, coverOf: b.remixOf && clean(b.coverStyle, 250) ? b.remixOf : undefined };
         if (custom) { if (!base.style) return send(res, 400, { error: 'Add a style (for example: indie pop, dreamy, female vocals).' }); if (!instrumental && base.lyrics.length < 10) return send(res, 400, { error: 'Add some lyrics, or switch on Instrumental.' }); base.title = base.title || 'Untitled'; }
         else { if (!base.idea) return send(res, 400, { error: 'Describe the song you want.' }); base.needsLyrics = true; }
-        if (me.day !== today()) { me.day = today(); me.made = 0; } me.made += versions;
+        use(me, versions);
         const made = [];
         for (let v = 0; v < versions; v++) { const s = { ...base, id: id(8), take: versions > 1 ? v + 1 : undefined, likes: [], hue: (base.hue + v * 47) % 360 }; db.songs[s.id] = s; made.push(s); }
         save(); made.forEach(enqueue);
-        return send(res, 200, { songs: made.map(s => pub(s, me)), left: Math.max(0, DAILY - me.made) });
+        return send(res, 200, { songs: made.map(s => pub(s, me)), left: left(me) });
       }
       if (sm && sm[2] === 'like' && req.method === 'POST') { const s = db.songs[sm[1]]; if (!s) return send(res, 404, { error: 'Song not found' }); s.likes = s.likes || []; const i = s.likes.indexOf(me.name); i < 0 ? s.likes.push(me.name) : s.likes.splice(i, 1); if (i < 0) notify(s.owner, { type: 'like', from: me.name, song: s.id }); save(); return send(res, 200, { song: pub(s, me) }); }
       if (sm && req.method === 'PATCH') { const s = db.songs[sm[1]]; if (!s || s.owner !== me.name) return send(res, 404, { error: 'Song not found' }); if ('title' in b) s.title = clean(b.title, 80) || s.title; if ('public' in b) s.public = !!b.public; save(); return send(res, 200, { song: pub(s, me) }); }
@@ -331,12 +378,12 @@ const server = http.createServer(async (req, res) => {
       if (em && req.method === 'POST') {
         const o = db.songs[em[1]]; if (!o || o.status !== 'ready' || (o.public === false && o.owner !== me.name)) return send(res, 404, { error: 'Song not found' });
         if (!FAL_KEY) return send(res, 503, { error: 'Editing needs the fal key on the server.' });
-        if (usedToday(me) + 1 > DAILY) return send(res, 429, { error: `You've used your ${DAILY} songs for today. Come back tomorrow!` });
+        if (left(me) < 1) return send(res, 429, { error: noneLeft(me) });
         const src = base + '/audio/' + o.id + '.mp3';
         if (em[2] === 'stems') {
           if (o.stems && o.stems.status === 'ready') return send(res, 200, { song: pub(o, me) });
           if (o.stems && o.stems.status === 'making') return send(res, 200, { song: pub(o, me) });
-          if (me.day !== today()) { me.day = today(); me.made = 0; } me.made++;
+          use(me, 1);
           o.stems = { status: 'making', by: me.name, at: Date.now() }; save();
           (async () => { try {
             const j = await falCall('fal-ai/demucs', { audio_url: src, model: 'htdemucs', stems: ['vocals', 'drums', 'bass', 'other'], output_format: 'mp3' });
@@ -352,16 +399,16 @@ const server = http.createServer(async (req, res) => {
         else if (em[2] === 'addinstrumental') Object.assign(J, { type: 'a2a', mode: 'remix', originalTags: 'vocals only, a cappella', originalLyrics: o.lyrics || '', tags: (style + ', full band, rich instrumental backing').slice(0, 300) });
         else if (em[2] === 'extend') { J.type = 'extend'; J.seconds = Math.max(10, Math.min(90, Math.round(+b.seconds || 30))); J.lyrics = clean(b.lyrics, 1500); }
         else { J.type = 'replace'; J.start = Math.max(0, +b.start || 0); J.end = Math.min(240, +b.end || 0); J.lyrics = clean(b.lyrics, 1500); if (!(J.end - J.start >= 3)) return send(res, 400, { error: 'Pick a part at least 3 seconds long.' }); }
-        if (me.day !== today()) { me.day = today(); me.made = 0; } me.made++;
-        const ns = { id: id(8), owner: me.name, created: Date.now(), status: 'queued', public: o.public !== false && o.owner === me.name ? o.public !== false : true, group: id(6), hue: o.hue,
+        use(me, 1);
+        const ns = { paid: planOf(me) !== 'free' || undefined, id: id(8), owner: me.name, created: Date.now(), status: 'queued', public: o.public !== false && o.owner === me.name ? o.public !== false : true, group: id(6), hue: o.hue,
           title: (o.title + ({ extend: ' (extended)', remaster: ' (remaster)', addvocals: ' (with vocals)', addinstrumental: ' (with instrumental)' }[em[2]] || ' (edit)')).slice(0, 80), style, lyrics: J.type === 'extend' && J.lyrics ? (o.lyrics || '') + '\n\n' + J.lyrics : em[2] === 'addvocals' ? J.lyrics : o.lyrics, instrumental: em[2] === 'addvocals' ? false : o.instrumental, editKind: em[2], plays: 0, likes: [], cover: o.cover, editOf: o.id, job: J };
         db.songs[ns.id] = ns; save(); enqueue(ns);
-        return send(res, 200, { songs: [pub(ns, me)], left: Math.max(0, DAILY - me.made) });
+        return send(res, 200, { songs: [pub(ns, me)], left: left(me) });
       }
       if (p === '/api/songs/from-file' && req.method === 'POST') { // the in-browser editor (crop, fade, speed) saves its result as a new song: no AI, no credits
         const up = String(b.upload || ''), o = db.songs[b.editOf]; if (!/^[\w-]+\.(mp3|wav)$/.test(up) || !up.split('.')[0].endsWith('-' + me.name) || !fs.existsSync(path.join(UP_DIR, up))) return send(res, 400, { error: 'Upload the edited audio first.' });
         if (!o || (o.public === false && o.owner !== me.name)) return send(res, 404, { error: 'Song not found' });
-        const ns = { id: id(8), owner: me.name, created: Date.now(), status: 'ready', public: o.owner === me.name ? o.public !== false : true, group: id(6), hue: o.hue, title: (clean(b.title, 80) || o.title + ' (edit)'), style: o.style, lyrics: o.lyrics, instrumental: o.instrumental, plays: 0, likes: [], cover: o.cover, editOf: o.id, editKind: 'crop', engine: 'editor', duration: Math.round(+b.duration) || null };
+        const ns = { paid: planOf(me) !== 'free' || undefined, id: id(8), owner: me.name, created: Date.now(), status: 'ready', public: o.owner === me.name ? o.public !== false : true, group: id(6), hue: o.hue, title: (clean(b.title, 80) || o.title + ' (edit)'), style: o.style, lyrics: o.lyrics, instrumental: o.instrumental, plays: 0, likes: [], cover: o.cover, editOf: o.id, editKind: 'crop', engine: 'editor', duration: Math.round(+b.duration) || null };
         fs.copyFileSync(path.join(UP_DIR, up), path.join(AUDIO_DIR, ns.id + '.mp3')); db.songs[ns.id] = ns; save(); return send(res, 200, { songs: [pub(ns, me)] });
       }
       // ---------- Studio (multitrack editor): projects and AI clips ----------
@@ -416,7 +463,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/songs/from-mix' && req.method === 'POST') { // Studio "Export": the mixdown becomes a song in your library
         const up = String(b.upload || ''); if (!/^[\w-]+\.(mp3|wav)$/.test(up) || !up.split('.')[0].endsWith('-' + me.name) || !fs.existsSync(path.join(UP_DIR, up))) return send(res, 400, { error: 'Upload the mixdown first.' });
         const pr = b.project && db.projects[b.project] && db.projects[b.project].owner === me.name ? db.projects[b.project] : null;
-        const ns = { id: id(8), owner: me.name, created: Date.now(), status: 'ready', public: b.public !== false, group: id(6), hue: Math.floor(Math.random() * 360), title: clean(b.title, 80) || (pr ? pr.name : 'Studio mix'), style: clean(b.style, 200) || 'studio mix', lyrics: '', instrumental: true, plays: 0, likes: [], editKind: 'studio', engine: 'studio', duration: Math.round(+b.duration) || null, project: pr ? pr.id : undefined };
+        const ns = { paid: planOf(me) !== 'free' || undefined, id: id(8), owner: me.name, created: Date.now(), status: 'ready', public: b.public !== false, group: id(6), hue: Math.floor(Math.random() * 360), title: clean(b.title, 80) || (pr ? pr.name : 'Studio mix'), style: clean(b.style, 200) || 'studio mix', lyrics: '', instrumental: true, plays: 0, likes: [], editKind: 'studio', engine: 'studio', duration: Math.round(+b.duration) || null, project: pr ? pr.id : undefined };
         fs.copyFileSync(path.join(UP_DIR, up), path.join(AUDIO_DIR, ns.id + '.mp3')); db.songs[ns.id] = ns; save(); return send(res, 200, { songs: [pub(ns, me)] });
       }
       if (p === '/api/notifications' && req.method === 'GET') { const n = (me.notes || []).slice(0, 60).map(x => ({ ...x, title: x.song && db.songs[x.song] ? db.songs[x.song].title : '' })); (me.notes || []).forEach(x => x.read = true); save(); return send(res, 200, { notes: n }); }
@@ -424,13 +471,13 @@ const server = http.createServer(async (req, res) => {
         if (!FAL_KEY) return send(res, 503, { error: 'This needs the fal key on the server.' });
         const up = String(b.upload || ''); if (!/^[\w-]+\.(mp3|wav)$/.test(up) || !up.split('.')[0].endsWith('-' + me.name) || !fs.existsSync(path.join(UP_DIR, up))) return send(res, 400, { error: 'Upload your audio first.' });
         const style = clean(b.style, 250); if (!style) return send(res, 400, { error: 'Describe the new style.' });
-        if (usedToday(me) + 1 > DAILY) return send(res, 429, { error: `You've used your ${DAILY} songs for today. Come back tomorrow!` });
+        if (left(me) < 1) return send(res, 429, { error: noneLeft(me) });
         const lyrics = clean(b.lyrics, 3000);
-        if (me.day !== today()) { me.day = today(); me.made = 0; } me.made++;
-        const ns = { id: id(8), owner: me.name, created: Date.now(), status: 'queued', public: b.public !== false, group: id(6), hue: Math.floor(Math.random() * 360), title: clean(b.title, 80) || 'My audio remix', style, lyrics, instrumental: !lyrics, plays: 0, likes: [],
+        use(me, 1);
+        const ns = { paid: planOf(me) !== 'free' || undefined, id: id(8), owner: me.name, created: Date.now(), status: 'queued', public: b.public !== false, group: id(6), hue: Math.floor(Math.random() * 360), title: clean(b.title, 80) || 'My audio remix', style, lyrics, instrumental: !lyrics, plays: 0, likes: [],
           fromUpload: true, job: { type: 'a2a', src: base + '/upload/' + up, mode: lyrics ? 'lyrics' : 'remix', originalTags: clean(b.originalStyle, 200) || 'song, vocals', tags: style } };
         db.songs[ns.id] = ns; save(); enqueue(ns);
-        return send(res, 200, { songs: [pub(ns, me)], left: Math.max(0, DAILY - me.made) });
+        return send(res, 200, { songs: [pub(ns, me)], left: left(me) });
       }
       if (p === '/api/personas' && req.method === 'GET') return send(res, 200, { personas: me.personas || [] });
       if (p === '/api/personas' && req.method === 'POST') {

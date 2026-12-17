@@ -222,3 +222,11 @@ body.studio-on main{max-width:none}
 main{min-width:0}
 @media (max-width:820px){.shell{grid-template-columns:minmax(0,1fr)}.side{min-width:0}.side nav{flex-direction:row;overflow-x:auto;max-width:100%;scrollbar-width:none}.side nav a{white-space:nowrap}}
 .wsrow{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}.wsrow button{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:6px 12px;cursor:pointer;font-weight:600;font-size:13px}.wsrow button.on{background:var(--tape);color:#2a1206;border-color:var(--tape)}.wsrow small{opacity:.7}
+
+/* plans */
+.plans{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:18px 0}
+.plan{position:relative;border:1px solid var(--line,#ffffff1f);border-radius:16px;padding:20px;display:flex;flex-direction:column;gap:6px;background:#ffffff08}
+.plan.pop{border-color:#ff8a3d;box-shadow:0 0 0 1px #ff8a3d inset}.plan.cur{outline:2px solid var(--mint,#5de0b5)}
+.plan h2{margin:0}.plan .price{font-size:30px;font-weight:800;margin:4px 0}.plan .price small{font-size:14px;font-weight:500;opacity:.7}
+.plan ul{padding-left:18px;margin:6px 0 12px;flex:1}.plan .badge{position:absolute;top:-11px;right:14px;background:#ff8a3d;color:#170e1f;font-size:12px;font-weight:800;padding:2px 10px;border-radius:999px}
+.who .plantag{display:block;font-size:12px;font-weight:700;color:#ff8a3d;margin-bottom:6px}.who .plantag.pro,.who .plantag.premier{color:var(--mint,#5de0b5)}
