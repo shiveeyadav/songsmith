@@ -28,3 +28,4 @@ with sync_playwright() as p:
 me=api('me',tok=tok); ok(me['plan']=='pro' and me['left']==500-2 and me['canManage'],'pro quota counts month '+str(me)[:140])
 s=api('songs',{'mode':'simple','idea':'pro song','versions':1},tok); ok(s['songs'][0]['commercial']==True and s['left']==497,'paid song is commercial')
 ok(api('billing/checkout',{'plan':'premier'},tok).get('_status')==400,'switching goes via manage billing')
+ok('url' in api('billing/portal',{},tok),'billing portal sets itself up')
