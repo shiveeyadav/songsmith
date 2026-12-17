@@ -221,3 +221,4 @@ body.studio-on main{max-width:none}
 @media (max-width:820px){.hooks{max-width:none;height:calc(100svh - 235px);border-radius:0;margin:0 -16px}.hkart{width:min(58%,260px)}.hkside{bottom:40px}}
 main{min-width:0}
 @media (max-width:820px){.shell{grid-template-columns:minmax(0,1fr)}.side{min-width:0}.side nav{flex-direction:row;overflow-x:auto;max-width:100%;scrollbar-width:none}.side nav a{white-space:nowrap}}
+.wsrow{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}.wsrow button{border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:6px 12px;cursor:pointer;font-weight:600;font-size:13px}.wsrow button.on{background:var(--tape);color:#2a1206;border-color:var(--tape)}.wsrow small{opacity:.7}
