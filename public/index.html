@@ -36,6 +36,15 @@
   <div class="pbar"><span id="pNow">0:00</span><div class="track" id="pTrack"><i id="pFill"></i><canvas id="pViz" aria-hidden="true"></canvas></div><span id="pDur">0:00</span></div>
   <div class="pext"><button class="ghost like" id="pLike" aria-label="Like">♡</button><input id="pVol" type="range" min="0" max="1" step="0.05" aria-label="Volume"></div>
 </div>
+<div class="np" id="np" hidden role="dialog" aria-label="Now playing">
+  <div class="npbg" id="npBg"></div>
+  <div class="nptop"><button class="ghost" id="npX" aria-label="Close">⌄</button><span>Now playing</span><button class="ghost" id="npGo" aria-label="Open song page">↗</button></div>
+  <div class="npmain"><div class="npcov" id="npCov"></div>
+    <div class="npside"><div class="npmeta"><h2 id="npT"></h2><small id="npB"></small></div><div class="nplyr" id="npL"></div></div></div>
+  <div class="npbar"><span id="npNow">0:00</span><div class="nptrack" id="npTrack"><i id="npFill"></i></div><span id="npDur">0:00</span></div>
+  <div class="npctl"><button class="ghost" id="npShuf" aria-label="Shuffle">🔀</button><button class="ghost" id="npPrev" aria-label="Previous">⏮</button><button class="pbtn big" id="npPlay" aria-label="Play or pause">▶</button><button class="ghost" id="npNext" aria-label="Next">⏭</button><button class="ghost" id="npRep" aria-label="Repeat">🔁</button></div>
+  <div class="npext"><button class="ghost like" id="npLike" aria-label="Like">♡</button></div>
+</div>
 <audio id="audio" preload="none" crossorigin="anonymous"></audio>
 <div class="toast" id="toast" role="status"></div>
 <script src="/app.js"></script>
