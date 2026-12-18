@@ -176,17 +176,21 @@ async function cropEditor(s) {
 async function explore(sort = 'new', q = '') {
   $('#view').innerHTML = `<section class="hero"><h1>Every song starts<br>as a sentence.</h1><p class="lead">Describe a feeling, a story or a joke. Songsmith writes the lyrics, picks the sound and sings it back to you in two versions.</p>
     <form class="bigask" id="ask"><input id="askIn" type="text" maxlength="500" placeholder="A song about…" aria-label="Song description"><button class="btn go">Create</button></form></section>
-    <div class="row between"><h2>Discover</h2><div class="seg"><button data-s="new" class="${sort === 'new' ? 'on' : ''}">Newest</button><button data-s="top" class="${sort === 'top' ? 'on' : ''}">Most loved</button><button data-s="charts" class="${sort === 'charts' ? 'on' : ''}">🔥 Charts</button><button data-s="following" class="${sort === 'following' ? 'on' : ''}">Following</button></div></div>
+    <div id="chal"></div>
+    <div class="row between"><h2>Discover</h2><div class="seg"><button data-s="new" class="${sort === 'new' ? 'on' : ''}">Newest</button><button data-s="top" class="${sort === 'top' ? 'on' : ''}">Most loved</button>${me ? `<button data-s="foryou" class="${sort === 'foryou' ? 'on' : ''}">✨ For you</button>` : ''}<button data-s="charts" class="${sort === 'charts' ? 'on' : ''}">🔥 Charts</button><button data-s="following" class="${sort === 'following' ? 'on' : ''}">Following</button></div></div>
     <input id="q" class="search" type="search" placeholder="Search songs, styles, people" value="${esc(q)}" aria-label="Search songs"><div class="grid" id="g"><p class="empty">Loading…</p></div>`;
   $('#ask').onsubmit = e => { e.preventDefault(); sessionStorage.setItem('ss_prefill', JSON.stringify({ idea: $('#askIn').value })); go('/create'); };
   document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { if (b.dataset.s === 'following' && !me) return login('/'); explore(b.dataset.s, $('#q').value); });
   if (sort === 'following' || sort === 'charts') $('#q').hidden = true;
+  api('challenge').then(c => { if (!$('#chal')) return; $('#chal').innerHTML = `<div class="chal"><div><span class="chk">🏆 Daily Song Challenge · ${new Date(c.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span><h3>“${esc(c.prompt)}”</h3><p class="tips">${c.count ? c.count + ' song' + (c.count === 1 ? '' : 's') + ' so far. The most loved one wins the day.' : 'Be the first to answer today\'s prompt.'}${c.yesterday.winner ? ` Yesterday's winner: <a href="/song/${c.yesterday.winner.id}" data-nav>${esc(c.yesterday.winner.title)}</a> by @${esc(c.yesterday.winner.owner)}` : ''}</p></div><div class="row tight"><button class="btn go" id="chgo">Make a song for it</button>${c.count ? '<button class="btn" id="chsee">Listen to entries</button>' : ''}</div></div>`;
+    $('#chgo').onclick = () => { sessionStorage.setItem('ss_prefill', JSON.stringify({ idea: c.prompt, challenge: c.date })); go('/create'); };
+    if ($('#chsee')) $('#chsee').onclick = () => { $('#g').innerHTML = grid(c.entries, ''); bindCards(c.entries); $('#g').scrollIntoView({ behavior: 'smooth' }); }; }).catch(() => {});
   let t; $('#q').oninput = () => { clearTimeout(t); t = setTimeout(() => load($('#q').value), 300); };
   const load = async qq => {
     if (sort === 'charts') { const c = await api('charts'); $('#g').innerHTML = c.songs.length ? `<ol class="charts">${c.songs.map((x, i) => `<li data-cid="${x.id}"><span class="rank">${i + 1}</span><div class="ccov">${cover(x, true)}</div><div class="tt"><b>${esc(x.title)}</b><small>@${esc(x.owner)} · ${esc((x.style || '').slice(0, 50))}</small></div><span class="cm">▶ ${x.plays} · ♥ ${x.likes}</span></li>`).join('')}</ol>` : '<p class="empty">No songs this week yet.</p>';
       $$c('.charts li').forEach(li => li.onclick = e => { if (e.target.closest('a')) return; play(c.songs.find(x => x.id === li.dataset.cid), c.songs); }); return; }
     if (sort === 'following') { const f = await api('feed'); $('#g').innerHTML = grid(f.songs, f.follows ? 'The people you follow haven\'t posted songs yet.' : 'Follow people from their profile to see their new songs here.'); bindCards(f.songs); return; }
-    const { songs } = await api(`explore?sort=${sort}&q=${encodeURIComponent(qq || '')}`); $('#g').innerHTML = grid(songs, qq ? 'Nothing matches that.' : 'No songs yet. Be the first!'); bindCards(songs); };
+    const { songs, taste } = await api(`explore?sort=${sort}&q=${encodeURIComponent(qq || '')}`); $('#g').innerHTML = (sort === 'foryou' && taste && taste.length ? `<p class="tips">Picked for your taste: ${taste.slice(0, 6).map(esc).join(', ')} · <a href="/create" data-nav>edit your taste</a></p>` : '') + grid(songs, qq ? 'Nothing matches that.' : sort === 'foryou' ? 'Like a few songs and we will learn your taste.' : 'No songs yet. Be the first!'); bindCards(songs); };
   load(q);
 }
 
@@ -220,9 +224,11 @@ function create(mode) {
       <div class="row tight"><input id="style" type="text" maxlength="250" placeholder="e.g. dreamy indie pop, 100 bpm" value="${esc(v.style || '')}" style="flex:1"><button class="btn small" id="wand" type="button" title="Make the style richer">✨ Enhance</button></div>
       <div id="pz" class="personas"></div>
       <div class="chips">${STYLE_CHIPS.map(c => `<button type="button" data-chip="${c}">${c}</button>`).join('')}</div>
+      <div id="taste" class="taste"></div>
       <details class="adv" ${model === 'studio' ? 'open' : ''}><summary>More options</summary>
         ${model === 'studio' && me.studio ? `<label>Song length <b id="lnv">2:00</b></label><input id="len" type="range" min="30" max="240" step="10" value="120" style="width:100%">
           <div class="row"><label style="flex:1">BPM <small>optional</small><input id="bpm" type="number" min="40" max="220" placeholder="auto"></label><label style="flex:1">Key <small>optional</small><input id="key" type="text" maxlength="12" placeholder="e.g. A minor"></label></div>` : ''}
+        <label>Style influence <b id="siv">50%</b> <small>how strictly it follows your style words</small></label><input id="sinf" type="range" min="0" max="100" step="5" value="50" style="width:100%">
         <label>Weirdness <b id="wdv">50%</b> <small>low = safe and familiar, high = experimental</small></label><input id="weird" type="range" min="0" max="100" step="5" value="50" style="width:100%">
         <label>Vocals</label><div class="seg" id="vocal"><button type="button" data-v="" class="on">Auto</button><button type="button" data-v="female">Female</button><button type="button" data-v="male">Male</button></div>
         <label for="exclude">Exclude styles <small>things you don't want, e.g. autotune, heavy drums</small></label><input id="exclude" type="text" maxlength="100">
@@ -234,7 +240,14 @@ function create(mode) {
     <div class="workspace"><div class="row between"><h2>Workspace</h2><input id="wsq" type="search" placeholder="Search your songs"></div><div id="ws"><p class="empty">Loading…</p></div></div></div>`;
   document.querySelectorAll('[data-model]').forEach(b => b.onclick = () => { localStorage.setItem('ss_model', b.dataset.model); create(mode); });
   if ($('#len')) $('#len').oninput = e => $('#lnv').textContent = fmtT(+e.target.value);
-  $('#weird').oninput = e => $('#wdv').textContent = e.target.value + '%';
+  $('#weird').oninput = e => $('#wdv').textContent = e.target.value + '%'; $('#sinf').oninput = e => $('#siv').textContent = e.target.value + '%';
+  if (v.challenge) $('.create .card').insertAdjacentHTML('afterbegin', `<div class="chal small"><span class="chk">🏆 Daily Challenge</span> Your song will enter today's challenge.</div>`);
+  api('taste').then(t => { if (!$('#taste')) return; const all = t.taste || [];
+    $('#taste').innerHTML = all.length ? `<small>Your taste:</small> ${all.slice(0, 8).map(x => `<button type="button" data-chip="${esc(x)}" class="mine">${esc(x)}</button>`).join('')}<button type="button" class="linkish" id="tedit">edit</button>` : `<small>Your taste:</small> <button type="button" class="linkish" id="tedit">pick your favourite styles</button>`;
+    $$c('#taste [data-chip]').forEach(b => b.onclick = () => { const i = $('#style'); i.value = (i.value ? i.value.replace(/,\s*$/, '') + ', ' : '') + b.dataset.chip; });
+    $('#tedit').onclick = () => { const pick = new Set(t.pinned || []); const m = sheet(`<h3>Your taste</h3><p class="tips">Pick the styles you love. "For you" in Discover and these shortcuts follow your taste. It also learns from what you like.</p><div class="chips">${[...new Set([...STYLE_CHIPS, ...all])].map(c => `<button type="button" data-tp="${esc(c)}" class="${pick.has(c) ? 'on' : ''}">${esc(c)}</button>`).join('')}</div><div class="row"><button class="btn go" id="tsave">Save</button></div>`);
+      m.querySelectorAll('[data-tp]').forEach(b => b.onclick = () => { b.classList.toggle('on'); b.classList.contains('on') ? pick.add(b.dataset.tp) : pick.delete(b.dataset.tp); });
+      $('#tsave').onclick = async () => { await api('taste', { body: { tags: [...pick] } }); m.hidden = true; toast('Taste saved'); sessionStorage.setItem('ss_prefill', JSON.stringify({ ...v, idea: $('#idea') ? $('#idea').value : v.idea, style: $('#style') ? $('#style').value : v.style })); create(mode); }; }; }).catch(() => {});
   workspace(); lyricHelper();
   document.querySelectorAll('[data-m]').forEach(b => b.onclick = () => create(b.dataset.m));
   document.querySelectorAll('[data-idea]').forEach(b => b.onclick = () => { $('#idea').value = b.dataset.idea; });
@@ -281,7 +294,7 @@ function create(mode) {
       } catch (e) { toast(e.message); $('#make').disabled = false; $('#mk').textContent = ''; }
       return;
     }
-    const b = { mode, style: $('#style').value, instrumental: $('#inst').checked, public: $('#pub').checked, vocal: $('#vocal .on').dataset.v, exclude: $('#exclude').value, versions: +$('#vers .on').dataset.n, weird: +$('#weird').value,
+    const b = { mode, style: $('#style').value, instrumental: $('#inst').checked, public: $('#pub').checked, vocal: $('#vocal .on').dataset.v, exclude: $('#exclude').value, versions: +$('#vers .on').dataset.n, weird: +$('#weird').value, styleInf: +$('#sinf').value, challenge: v.challenge,
       model: model === 'studio' && me.studio ? 'studio' : 'pro', length: $('#len') ? +$('#len').value : undefined, bpm: $('#bpm') ? +$('#bpm').value || undefined : undefined, key: $('#key') ? $('#key').value : undefined };
     if (mode === 'simple') b.idea = $('#idea').value || $('#idea').placeholder; else { b.title = $('#title').value; b.lyrics = $('#lyrics').value; }
     $('#make').disabled = true; $('#mk').textContent = 'Sending…';
@@ -346,7 +359,7 @@ async function workspace() {
 
 async function notifications() {
   if (!me) return login('/notifications'); const { notes } = await api('notifications'); me.unread = 0; badge();
-  const t = n => ({ like: 'liked', comment: 'commented on', follow: 'started following you' }[n.type] || n.type);
+  const t = n => ({ like: 'liked', comment: 'commented on', follow: 'started following you', mashup: 'made a mashup with' }[n.type] || n.type);
   $('#view').innerHTML = `<h1>Notifications</h1><div class="nlist">${notes.map(n => `<div class="nrow ${n.read ? '' : 'new'}"><a href="/u/${esc(n.from)}" data-nav><b>@${esc(n.from)}</b></a> ${t(n)} ${n.song ? `<a href="/song/${n.song}" data-nav>${esc(n.title || 'your song')}</a>` : ''}${n.text ? `: “${esc(n.text)}”` : ''}<small>${ago(n.at)}</small></div>`).join('') || '<p class="empty">No notifications yet. Share a song to get likes and comments.</p>'}</div>`;
 }
 function search() {
@@ -409,12 +422,14 @@ async function songPage(id) {
   const lyr = s.instrumental ? '<p class="tips">Instrumental — no lyrics.</p>' : `<div class="lyrics" id="lyr">${lines.map((l, i) => /^\s*\[.*\]\s*$/.test(l) ? `<div class="tag">${esc(l)}</div>` : l.trim() ? `<div class="ln" data-i="${i}">${esc(l)}</div>` : '<div class="gap"></div>').join('')}</div>`;
   $('#view').innerHTML = `<div class="songpage"><div><div class="cover big">${cover(s, true)}${statusLayer(s)}</div></div>
     <div><h1>${esc(s.title)}${s.take ? ` <small class="takeb">v${s.take}</small>` : ''}</h1><div class="by">by <a href="/u/${esc(s.owner)}" data-nav>@${esc(s.owner)}</a>${s.coverOf ? ` · cover of <a href="/song/${s.coverOf}" data-nav>${esc(s.coverOfTitle || 'a song')}</a>` : ''}${s.editOf ? ` · ${s.editType === 'extend' ? 'extended from' : 'edited from'} <a href="/song/${s.editOf}" data-nav>${esc(s.editOfTitle || 'a song')}</a>` : ''}${s.fromUpload ? ' · made from uploaded audio' : ''} · ${ago(s.created)}${s.status === 'ready' ? ` · ▶ ${s.plays} plays` : ''}</div>
+      ${s.mashupOf ? `<div class="by">mashup of ${s.mashupOf.map(x => `<a href="/song/${x.id}" data-nav>${esc(x.title)}</a>`).join(' × ')}</div>` : ''}${s.sampleOf ? `<div class="by">samples <a href="/song/${s.sampleOf.id}" data-nav>${esc(s.sampleOf.title)}</a></div>` : ''}${s.challenge ? `<div class="by">🏆 Daily Challenge entry · ${esc(s.challenge)}</div>` : ''}
       ${s.style ? `<div class="stylechip">${esc(s.style)}</div>` : ''}
       <div class="row actions">${s.status === 'ready' ? `<button class="btn go" id="sp">▶ Play</button><button class="btn" id="lk">${s.liked ? '♥' : '♡'} ${s.likes}</button><button class="btn" id="sh">Share</button>
         <div class="dd"><button class="btn" data-dd>🎛️ Remix / Edit ▾</button><div class="ddm">
           <button id="rmx"><b>🔁 Remix</b><small>Two new takes, same lyrics and style</small></button><button id="cov"><b>🎨 Cover</b><small>Same lyrics, a new style</small></button>
           <button id="ext"><b>⏩ Extend</b><small>Make the song longer</small></button><button id="rep"><b>✂️ Replace section</b><small>Rewrite part of the song</small></button>
           <button id="rem"><b>✨ Remaster</b><small>A cleaner, fuller mix</small></button><button id="addv"><b>🎤 Add vocals</b><small>Sing new lyrics over it</small></button><button id="addi"><b>🎸 Add instrumental</b><small>Build a band around the vocals</small></button>
+          <button id="msh"><b>🧬 Mashup</b><small>Blend this song with another one</small></button><button id="smp"><b>🎚️ Use as sample</b><small>Build a new song around a part of it</small></button>
           <button id="crop"><b>🎚️ Crop & fade</b><small>Trim it in the editor, free</small></button>
           <button id="toStudio"><b>🎛️ Open in Studio</b><small>Multitrack editor: add parts, mix, export</small></button></div></div>
         <div class="dd"><button class="btn" data-dd aria-label="More">⋯</button><div class="ddm">
@@ -477,6 +492,26 @@ async function songPage(id) {
       m.querySelectorAll('#avv button').forEach(b => b.onclick = () => m.querySelectorAll('#avv button').forEach(x => x.classList.toggle('on', x === b)));
       $('#avGo').onclick = () => edit('addvocals', { lyrics: $('#avl').value, vocal: m.querySelector('#avv .on').dataset.v }); };
     $('#crop').onclick = () => cropEditor(s);
+    $('#msh').onclick = async () => { if (!me) return login(location.pathname); const [mine, top] = await Promise.all([api('songs'), api('explore?sort=top')]); const pool = [...mine.songs, ...top.songs].filter((x, i, a) => x.status === 'ready' && x.id !== s.id && a.findIndex(y => y.id === x.id) === i).slice(0, 40);
+      const m = sheet(`<h3>Mashup “${esc(s.title)}” with…</h3><p class="tips">Takes the music of this song and blends in the style and lyrics of another one.</p><input id="mhq" type="search" placeholder="Search" style="width:100%"><div class="mhl" id="mhl">${pool.map(x => `<button data-mh="${x.id}"><b>${esc(x.title)}</b><small>@${esc(x.owner)} · ${esc((x.style || '').slice(0, 40))}</small></button>`).join('') || '<p class="tips">No other songs yet.</p>'}</div>
+        <label>Style <small>optional, mixes both styles if empty</small></label><input id="mhs" type="text" maxlength="250" style="width:100%"><label>Audio influence <b id="mhav">50%</b> <small>high = keeps this song's melody, low = free reinterpretation</small></label><input id="mha" type="range" min="0" max="100" step="5" value="50" style="width:100%"><div class="row"><button class="btn go" id="mhGo" disabled>🧬 Make mashup</button></div>`);
+      let pick = null; m.querySelectorAll('[data-mh]').forEach(b => b.onclick = () => { pick = b.dataset.mh; m.querySelectorAll('[data-mh]').forEach(x => x.classList.toggle('on', x === b)); $('#mhGo').disabled = false; });
+      $('#mhq').oninput = e => m.querySelectorAll('[data-mh]').forEach(b => { b.hidden = !b.textContent.toLowerCase().includes(e.target.value.toLowerCase()); }); $('#mha').oninput = e => { $('#mhav').textContent = e.target.value + '%'; };
+      $('#mhGo').onclick = async () => { try { const j = await api('songs/mashup', { body: { a: s.id, b: pick, style: $('#mhs').value, audioInf: +$('#mha').value } }); me.left = j.left; m.hidden = true; toast('Mashing them up… about 1–2 min.'); go('/song/' + j.songs[0].id); } catch (e) { toast(e.message); } }; };
+    $('#smp').onclick = () => { if (!me) return login(location.pathname); const dur = Math.floor(s.duration || ($('#audio').duration) || 120), now = current && current.id === s.id ? Math.floor($('#audio').currentTime) : 0;
+      const m = sheet(`<h3>Use as sample</h3><p class="tips">Pick up to 30 seconds of “${esc(s.title)}”. Songsmith builds a brand-new song around it.</p>
+        <div class="row"><label style="flex:1">From (sec)<input id="spa" type="number" min="0" max="${dur}" value="${Math.min(now, Math.max(0, dur - 10))}" style="width:100%"></label><label style="flex:1">To (sec)<input id="spb" type="number" min="1" max="${dur}" value="${Math.min(dur, now + 15)}" style="width:100%"></label><button class="btn small" id="spl" type="button" style="align-self:flex-end">▶ Preview</button></div>
+        <label>New style</label><input id="sps" type="text" maxlength="250" placeholder="e.g. boom bap hip hop, vinyl crackle" style="width:100%"><label>Lyrics <small>optional</small></label><textarea id="spy" rows="4" maxlength="3000" style="width:100%"></textarea>
+        <label>Audio influence <b id="spav">60%</b></label><input id="spi" type="range" min="0" max="100" step="5" value="60" style="width:100%"><div class="row"><button class="btn go" id="spGo">🎚️ Make song from sample</button><span id="spst" class="left"></span></div>`);
+      $('#spi').oninput = e => { $('#spav').textContent = e.target.value + '%'; };
+      const cut = async () => { const a = Math.max(0, +$('#spa').value), b2 = +$('#spb').value; if (!(b2 - a >= 2 && b2 - a <= 30)) throw new Error('Pick between 2 and 30 seconds.');
+        const buf = await (await fetch('/audio/' + s.id + '.mp3')).arrayBuffer(), ac = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, 44100, 44100), au = await ac.decodeAudioData(buf);
+        const sr = au.sampleRate, from = Math.floor(a * sr), len = Math.min(au.length - from, Math.floor((b2 - a) * sr)), oc = new OfflineAudioContext(1, len, sr), src = oc.createBufferSource(); src.buffer = au; src.connect(oc.destination); src.start(0, a, b2 - a); return oc.startRendering(); };
+      $('#spl').onclick = async () => { try { const r = await cut(), ctx = new AudioContext(), n = ctx.createBufferSource(); n.buffer = r; n.connect(ctx.destination); n.start(); } catch (e) { toast(e.message); } };
+      $('#spGo').onclick = async () => { if (!$('#sps').value.trim()) return toast('Describe the new style.'); $('#spGo').disabled = true; $('#spst').textContent = 'Cutting the sample…';
+        try { const wav = toWav(await cut()), r = await fetch('/api/upload', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'audio/wav' }, body: wav }), up = await r.json(); if (!r.ok) throw new Error(up.error);
+          const j = await api('songs/from-audio', { body: { upload: up.upload, style: $('#sps').value, lyrics: $('#spy').value, originalStyle: s.style, title: 'Sampled: ' + s.title, sampleOf: s.id, audioInf: +$('#spi').value, public: true } }); me.left = j.left; m.hidden = true; toast('Building your song around the sample… about 1–2 min.'); go('/song/' + j.songs[0].id);
+        } catch (e) { toast(e.message); $('#spGo').disabled = false; $('#spst').textContent = ''; } }; };
     $('#toStudio').onclick = () => me ? openInStudio(s) : login(location.pathname);
     $('#mkpz').onclick = async () => { if (!me) return login(location.pathname); const n = prompt('Name this persona (its sound and style get saved for new songs)', s.title); if (!n) return; try { await api('personas', { body: { song: s.id, name: n } }); toast('Persona saved. Find it on the Create page.'); } catch (e) { toast(e.message); } };
     $('#sh').onclick = async () => { const u = location.origin + '/song/' + s.id; try { if (navigator.share) await navigator.share({ title: s.title, url: u }); else { await navigator.clipboard.writeText(u); toast('Link copied'); } } catch (_) {} };
