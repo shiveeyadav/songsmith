@@ -201,9 +201,9 @@ function create(mode) {
   const pre = JSON.parse(sessionStorage.getItem('ss_prefill') || 'null'); sessionStorage.removeItem('ss_prefill');
   mode = mode || (pre && pre.lyrics ? 'custom' : 'simple');
   const v = pre || {};
-  const model = localStorage.getItem('ss_model') || 'pro';
-  $('#view').innerHTML = `<div class="create"><div class="card"><div class="row between"><h1 class="ch1">Create</h1><div class="dd"><button class="btn small modelpick" data-dd>${model === 'studio' && me.studio ? 'Studio' : 'Pro'} ▾</button><div class="ddm right">
-        <button data-model="pro"><b>Pro</b><small>Best vocals and lyrics, about 2 minutes</small></button>${me.studio ? '<button data-model="studio"><b>Studio</b><small>Pick length (up to 4 min), BPM and key</small></button>' : ''}</div></div></div>
+  const model = localStorage.getItem('ss_model') || (me.studio ? 'studio' : 'pro');
+  $('#view').innerHTML = `<div class="create"><div class="card"><div class="row between"><h1 class="ch1">Create</h1><div class="dd"><button class="btn small modelpick" data-dd>${model === 'studio' && me.studio ? '⚡ Fast' : '🎙 Pro'} ▾</button><div class="ddm right">
+        ${me.studio ? '<button data-model="studio"><b>⚡ Fast</b><small>Ready in about 40 seconds. Pick length (up to 4 min), BPM and key</small></button>' : ''}<button data-model="pro"><b>🎙 Pro</b><small>Richest vocals, takes 2 to 4 minutes</small></button></div></div></div>
       <p class="lead small">${quota(true)} · each create makes two versions.${me.plan === 'free' ? ' <a href="/plans" data-nav>Get more songs</a>' : ''}</p>
       <div class="seg"><button data-m="simple" class="${mode === 'simple' ? 'on' : ''}">Simple</button><button data-m="custom" class="${mode === 'custom' ? 'on' : ''}">Custom</button><button data-m="audio" class="${mode === 'audio' ? 'on' : ''}">🎙️ Audio</button></div>
       ${mode === 'audio' ? `
@@ -298,7 +298,7 @@ function create(mode) {
       model: model === 'studio' && me.studio ? 'studio' : 'pro', length: $('#len') ? +$('#len').value : undefined, bpm: $('#bpm') ? +$('#bpm').value || undefined : undefined, key: $('#key') ? $('#key').value : undefined };
     if (mode === 'simple') b.idea = $('#idea').value || $('#idea').placeholder; else { b.title = $('#title').value; b.lyrics = $('#lyrics').value; }
     $('#make').disabled = true; $('#mk').textContent = 'Sending…';
-    try { const j = await api('songs', { body: b }); me.left = j.left; toast('Your songs are on their way! About 1–3 minutes.'); $('#make').disabled = false; $('#mk').textContent = ''; loadMe(); workspace(); }
+    try { const j = await api('songs', { body: b }); me.left = j.left; toast(b.model === 'studio' ? 'Your songs are on their way! About 40 seconds.' : 'Your songs are on their way! About 2–4 minutes.'); $('#make').disabled = false; $('#mk').textContent = ''; loadMe(); workspace(); }
     catch (e) { toast(e.message); $('#make').disabled = false; $('#mk').textContent = ''; }
   };
 }
