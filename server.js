@@ -187,9 +187,10 @@ async function pump() {
           s.title = s.title || w.title; s.style = [s.style || w.style, s.extra].filter(Boolean).join(', ').slice(0, 300); if (!s.instrumental) s.lyrics = w.lyrics; s.needsLyrics = false; save();
         }
         if (FAL_KEY && !s.cover) { s.cover = await (coverWork[s.group] = coverWork[s.group] || makeCover(s).catch(e => { console.error('cover', e.message); return null; })); save(); }
-        const r = await makeMusic(s, path.join(AUDIO_DIR, s.id + '.mp3'));
+        const r = await makeMusic(s, path.join(AUDIO_DIR, s.id + '.mp3')); AI_DOWN = 0;
         s.status = 'ready'; s.duration = r.duration; s.engine = r.engine; s.readyAt = Date.now();
       } catch (e) { s.status = 'failed'; s.error = String(e.message || e).slice(0, 300); console.error('song', s.id, s.error);
+        if (/balance|locked|\b40[23]\b/i.test(s.error)) { AI_DOWN = Date.now(); s.error = 'Our music studio is paused for maintenance for a short while. This song did not use up your songs for today. Please try again later.'; }
         const u = db.users[s.owner]; if (u && u.day === today() && u.made > 0) u.made--; } // a failed song doesn't use up the day's allowance
       save(); running--; pump();
     })();
@@ -211,6 +212,7 @@ const plPub = (pl, me) => ({ id: pl.id, name: pl.name, owner: pl.owner, public: 
   cover: (pl.songs.map(i => db.songs[i]).find(x => x && x.cover) || {}).cover ? '/cover/' + pl.songs.map(i => db.songs[i]).find(x => x && x.cover).cover : null, hue: (db.songs[pl.songs[0]] || {}).hue });
 const pub = (s, me) => ({ commercial: !!s.paid, id: s.id, title: s.title || 'Writing your song…', style: s.style, lyrics: s.lyrics, instrumental: !!s.instrumental, status: s.status, error: s.status === 'failed' ? s.error : undefined,
   owner: s.owner, ws: me && me.name === s.owner ? s.ws || null : undefined, duration: s.duration, created: s.created, plays: s.plays || 0, likes: (s.likes || []).length, liked: !!(me && (s.likes || []).includes(me.name)), mine: !!(me && me.name === s.owner), public: s.public !== false, hue: s.hue, engine: s.engine, cover: s.cover ? '/cover/' + s.cover : null, comments: db.comments.filter(c => c.song === s.id).length, take: s.take, group: s.group, idea: s.idea, remixOf: s.remixOf, coverOf: s.coverOf, editOf: s.editOf, editType: s.editKind || (s.job && s.job.type), model: s.model === 'ace15' ? 'Studio' : 'Pro', length: s.length, editOfTitle: s.editOf && db.songs[s.editOf] ? db.songs[s.editOf].title : undefined, stems: s.stems ? { status: s.stems.status, files: s.stems.files, error: s.stems.error } : undefined, fromUpload: !!s.fromUpload, coverOfTitle: s.coverOf && db.songs[s.coverOf] ? db.songs[s.coverOf].title : undefined, mashupOf: s.mashupOf ? s.mashupOf.map(x => ({ id: x, title: (db.songs[x] || {}).title || 'a song' })) : undefined, sampleOf: s.sampleOf ? { id: s.sampleOf, title: (db.songs[s.sampleOf] || {}).title || 'a song' } : undefined, challenge: s.challenge });
+let AI_DOWN = 0; const aiPaused = () => Date.now() - AI_DOWN < 3 * 3600e3; // music engine out of balance
 const usedToday = u => (u.day === today() ? u.made : 0);
 // Plans like Suno: Free has a daily limit; Pro and Premier are monthly subscriptions (Stripe) with a bigger monthly allowance and commercial use.
 const STRIPE = process.env.STRIPE_SECRET_KEY || '', CURRENCY = (process.env.CURRENCY || 'usd').toLowerCase();
@@ -262,7 +264,7 @@ const server = http.createServer(async (req, res) => {
       const me = userOf(req), b = (req.method === 'POST' || req.method === 'PATCH') && p !== '/api/upload' ? await body(req, p.startsWith('/api/projects/') ? 450e3 : 64e3) : {};
       const base = PUBLIC_URL || `${(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;
       if (p === '/api/plans') return send(res, 200, { plans: Object.entries(PLANS).map(([id, p]) => ({ id, ...p })), currency: CURRENCY, payments: !!STRIPE });
-      if (p === '/api/health') return send(res, 200, { ok: true, engine: ENGINE, model: ENGINE === 'fal' ? FAL_MODEL : ENGINE === 'minimax' ? MM_MUSIC : null, lyricsAI: !!(MM_KEY || FAL_KEY), covers: !!FAL_KEY, daily: DAILY });
+      if (p === '/api/health') return send(res, 200, { paused: aiPaused(), ok: true, engine: ENGINE, model: ENGINE === 'fal' ? FAL_MODEL : ENGINE === 'minimax' ? MM_MUSIC : null, lyricsAI: !!(MM_KEY || FAL_KEY), covers: !!FAL_KEY, daily: DAILY });
       if (p === '/api/challenge') { const c = challengeOf(), entries = Object.values(db.songs).filter(s => s.challenge === c.date && s.status === 'ready' && s.public !== false).sort((a, b) => ((b.likes || []).length * 3 + (b.plays || 0)) - ((a.likes || []).length * 3 + (a.plays || 0)));
         const y = challengeOf(new Date(Date.now() - 864e5).toISOString().slice(0, 10)), win = Object.values(db.songs).filter(s => s.challenge === y.date && s.status === 'ready' && s.public !== false).sort((a, b) => (b.likes || []).length - (a.likes || []).length)[0];
         return send(res, 200, { ...c, entries: entries.slice(0, 12).map(s => pub(s, me)), count: entries.length, yesterday: { prompt: y.prompt, winner: win ? pub(win, me) : null } }); }
@@ -301,6 +303,7 @@ const server = http.createServer(async (req, res) => {
         let list = Object.values(db.songs).filter(s => s.status === 'ready' && s.public !== false && (!q || `${s.title} ${s.style} ${s.owner}`.toLowerCase().includes(q)));
         if (sort === 'foryou' && me) { const T = new Set(tasteOf(me)), score = s => tagsOf(s.style).filter(t => T.has(t)).length * 5 + (s.likes || []).length + Math.max(0, 7 - (Date.now() - s.created) / 864e5); list = list.filter(s => s.owner !== me.name).sort((a, b) => score(b) - score(a)); return send(res, 200, { songs: list.slice(0, 60).map(s => pub(s, me)), taste: [...T] }); }
         list.sort(sort === 'top' ? (a, b) => ((b.likes || []).length * 3 + (b.plays || 0)) - ((a.likes || []).length * 3 + (a.plays || 0)) : (a, b) => b.created - a.created);
+        const seen = new Set(); list = list.filter(s => { const k = s.owner + '|' + String(s.title || '').replace(/\s*\((remaster|edit|extended|with vocals|with instrumental)\)\s*$/i, '').toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }); // one card per song, not one per version or edit
         return send(res, 200, { songs: list.slice(0, 60).map(s => pub(s, me)) });
       }
       const sm = p.match(/^\/api\/songs\/([\w-]+)(?:\/(like|play))?$/);
@@ -321,6 +324,7 @@ const server = http.createServer(async (req, res) => {
       if (p === '/api/billing/checkout' && req.method === 'POST') { // start a Pro or Premier subscription with Stripe Checkout
         const plan = b.plan === 'premier' ? 'premier' : b.plan === 'pro' ? 'pro' : null; if (!plan) return send(res, 400, { error: 'Pick a plan.' });
         if (!STRIPE) return send(res, 400, { error: 'Paid plans are not switched on yet.' });
+        if (aiPaused()) return send(res, 503, { error: 'Our music studio is paused for maintenance for a short while, so upgrades are paused too. Please come back later. You have not been charged.' });
         if (planOf(me) === plan) return send(res, 400, { error: `You are already on ${PLANS[plan].name}.` });
         if (me.sub && planOf(me) !== 'free') return send(res, 400, { error: 'Change or cancel your current plan from Manage billing first.' });
         const base = PUBLIC_URL || `${(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;

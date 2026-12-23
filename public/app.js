@@ -665,3 +665,4 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#np').
 })();
 
 loadMe().then(route);
+fetch('/api/health').then(r => r.json()).then(h => { if (h.paused) document.body.insertAdjacentHTML('afterbegin', '<div style="position:fixed;top:0;left:0;right:0;z-index:60;background:#f59e57;color:#1b1020;text-align:center;padding:8px 16px;font-weight:600;font-size:14px">Our music studio is paused for maintenance for a short while. Listening and your library still work.</div>'); }).catch(() => {});
