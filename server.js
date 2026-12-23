@@ -15,6 +15,9 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const AUDIO_DIR = path.join(DATA_DIR, 'audio'), COVER_DIR = path.join(DATA_DIR, 'covers'), UP_DIR = path.join(DATA_DIR, 'uploads'), STEM_DIR = path.join(DATA_DIR, 'stems');
 for (const d of [UP_DIR, STEM_DIR]) fs.mkdirSync(d, { recursive: true });
 const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+// e-mail through Resend (optional): password reset links
+const RESEND = process.env.RESEND_API_KEY || '', MAIL_FROM = process.env.MAIL_FROM || 'Songsmith <onboarding@resend.dev>', EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+async function mail(to, subject, html) { if (!RESEND || !to) return false; try { const r = await fetch(process.env.RESEND_API || 'https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + RESEND, 'Content-Type': 'application/json' }, body: JSON.stringify({ from: MAIL_FROM, to: [to], subject, html }), signal: AbortSignal.timeout(10000) }); return r.ok; } catch (e) { return false; } }
 const ACE = 'fal-ai/ace-step'; // extend / replace / audio-to-audio
 const audioMime = file => { try { const fd = fs.openSync(file, 'r'), b = Buffer.alloc(4); fs.readSync(fd, b, 0, 4, 0); fs.closeSync(fd); return b.toString() === 'RIFF' ? 'audio/wav' : b.toString() === 'OggS' ? 'audio/ogg' : 'audio/mpeg'; } catch { return 'audio/mpeg'; } };
 async function falCall(model, input) {
@@ -261,21 +264,39 @@ const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   try {
     if (p.startsWith('/api/')) {
-      const me = userOf(req), b = (req.method === 'POST' || req.method === 'PATCH') && p !== '/api/upload' ? await body(req, p.startsWith('/api/projects/') ? 450e3 : 64e3) : {};
+      const me = userOf(req), b = (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT') && p !== '/api/upload' ? await body(req, p.startsWith('/api/projects/') ? 450e3 : 64e3) : {};
       const base = PUBLIC_URL || `${(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers['x-forwarded-host'] || req.headers.host}`;
       if (p === '/api/plans') return send(res, 200, { plans: Object.entries(PLANS).map(([id, p]) => ({ id, ...p })), currency: CURRENCY, payments: !!STRIPE });
       if (p === '/api/health') return send(res, 200, { paused: aiPaused(), ok: true, engine: ENGINE, model: ENGINE === 'fal' ? FAL_MODEL : ENGINE === 'minimax' ? MM_MUSIC : null, lyricsAI: !!(MM_KEY || FAL_KEY), covers: !!FAL_KEY, daily: DAILY });
       if (p === '/api/challenge') { const c = challengeOf(), entries = Object.values(db.songs).filter(s => s.challenge === c.date && s.status === 'ready' && s.public !== false).sort((a, b) => ((b.likes || []).length * 3 + (b.plays || 0)) - ((a.likes || []).length * 3 + (a.plays || 0)));
         const y = challengeOf(new Date(Date.now() - 864e5).toISOString().slice(0, 10)), win = Object.values(db.songs).filter(s => s.challenge === y.date && s.status === 'ready' && s.public !== false).sort((a, b) => (b.likes || []).length - (a.likes || []).length)[0];
         return send(res, 200, { ...c, entries: entries.slice(0, 12).map(s => pub(s, me)), count: entries.length, yesterday: { prompt: y.prompt, winner: win ? pub(win, me) : null } }); }
+      if (p === '/api/forgot' && req.method === 'POST') { // e-mail a one-hour reset link; same answer whether or not the account exists
+        const ip0 = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress), f0 = (rate.get('f:' + ip0) || []).filter(t => Date.now() - t < 36e5); if (f0.length >= 5) return send(res, 429, { error: 'Too many tries. Wait a while and try again.' }); f0.push(Date.now()); rate.set('f:' + ip0, f0);
+        if (!RESEND) return send(res, 400, { error: 'Password reset by e-mail is not switched on yet. Contact support.' });
+        const w = clean(b.who, 120).toLowerCase(), u = db.users[w] || Object.values(db.users).find(x => x.email && x.email === w);
+        if (u && u.email) { const t = id(24); db.resets = db.resets || {}; for (const [k, v] of Object.entries(db.resets)) if (Date.now() - v.at > 36e5 || v.user === u.name) delete db.resets[k]; db.resets[t] = { user: u.name, at: Date.now() }; save();
+          const link = (PUBLIC_URL || `${(req.headers['x-forwarded-proto'] || 'http').split(',')[0]}://${req.headers.host}`) + '/reset?t=' + t;
+          mail(u.email, 'Reset your Songsmith password', `<div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#1b1020"><h2 style="margin:0 0 12px">Reset your password</h2><p>Someone (hopefully you) asked to reset the password for the Songsmith account <b>${u.name}</b>. The link works for 1 hour.</p><p style="margin:24px 0"><a href="${link}" style="background:#f59e57;color:#1b1020;padding:12px 20px;border-radius:999px;text-decoration:none;font-weight:700">Choose a new password</a></p><p style="color:#667;font-size:13px">If you did not ask for this, ignore this e-mail.</p></div>`); }
+        return send(res, 200, { ok: true });
+      }
+      if (p === '/api/reset' && req.method === 'POST') {
+        const r = (db.resets || {})[String(b.t || '')]; if (!r || Date.now() - r.at > 36e5 || !db.users[r.user]) return send(res, 400, { error: 'This link has expired. Ask for a new one.' });
+        const pw = String(b.password || ''); if (pw.length < 6) return send(res, 400, { error: 'Password: at least 6 characters' });
+        const u = db.users[r.user]; u.pw = hash(pw); delete db.resets[String(b.t)]; for (const [k, v] of Object.entries(db.sessions)) if (v === u.name) delete db.sessions[k];
+        const tok = id(24); db.sessions[tok] = u.name; save(); return send(res, 200, { token: tok, name: u.name });
+      }
       if (p === '/api/register' || p === '/api/login') {
         const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress, r0 = rate.get(ip) || []; const recent = r0.filter(t => Date.now() - t < 6e5);
         if (recent.length > 20) return send(res, 429, { error: 'Too many tries. Wait a few minutes.' }); recent.push(Date.now()); rate.set(ip, recent);
-        const name = clean(b.name, 24).toLowerCase(), pw = String(b.password || '');
-        if (!/^[a-z0-9_]{3,24}$/.test(name)) return send(res, 400, { error: 'Username: 3–24 letters, numbers or _' });
+        let name = clean(b.name, 120).toLowerCase(); const pw = String(b.password || ''), email = clean(b.email, 120).toLowerCase();
+        if (p === '/api/login' && name.includes('@')) { const u = Object.values(db.users).find(x => x.email === name); name = u ? u.name : ''; } // log in with username or e-mail
+        if (p === '/api/register' && !/^[a-z0-9_]{3,24}$/.test(name)) return send(res, 400, { error: 'Username: 3–24 letters, numbers or _' });
         if (pw.length < 6) return send(res, 400, { error: 'Password: at least 6 characters' });
-        if (p === '/api/register') { if (db.users[name]) return send(res, 409, { error: 'That username is taken.' }); db.users[name] = { name, pw: hash(pw), created: Date.now(), made: 0, day: today() }; }
-        else if (!db.users[name] || !checkPw(pw, db.users[name].pw)) return send(res, 401, { error: 'Wrong username or password.' });
+        if (p === '/api/register') { if (db.users[name]) return send(res, 409, { error: 'That username is taken.' }); if (!EMAIL_RE.test(email)) return send(res, 400, { error: 'Add your e-mail, so you can reset your password if you forget it.' });
+          if (Object.values(db.users).some(x => x.email === email)) return send(res, 409, { error: 'That e-mail already has an account. Log in instead.' });
+          db.users[name] = { name, email, pw: hash(pw), created: Date.now(), made: 0, day: today() }; }
+        else if (!db.users[name] || !checkPw(pw, db.users[name].pw)) return send(res, 401, { error: 'Wrong username or password. Forgot it? Use "Forgot password".' });
         const tok = id(24); db.sessions[tok] = name; save();
         return send(res, 200, { token: tok, name });
       }
@@ -320,7 +341,9 @@ const server = http.createServer(async (req, res) => {
         const U = db.users[um[1]]; return send(res, 200, { name: um[1], since: U.created, followers: Object.values(db.users).filter(x => (x.follows || []).includes(um[1])).length, following: (U.follows || []).length, iFollow: !!(me && (me.follows || []).includes(um[1])), playlists: Object.values(db.playlists).filter(pl => pl.owner === um[1] && pl.public !== false && pl.songs.length).map(pl => plPub(pl, me)), plays: list.reduce((n, s) => n + (s.plays || 0), 0), likes: list.reduce((n, s) => n + (s.likes || []).length, 0), songs: list.map(s => pub(s, me)) }); }
       if (!me) return send(res, 401, { error: 'Please log in.' });
       if (p === '/api/liked') return send(res, 200, { songs: Object.values(db.songs).filter(s => (s.likes || []).includes(me.name) && s.status === 'ready').sort((a, b) => b.created - a.created).map(s => pub(s, me)) });
-      if (p === '/api/me') { await refreshPlan(me); return send(res, 200, { name: me.name, left: left(me), daily: DAILY, plan: planOf(me), planUntil: planOf(me) === 'free' ? null : me.planUntil, allowance: PLANS[planOf(me)].songs, per: PLANS[planOf(me)].per, canManage: !!(STRIPE && me.customer), engine: ENGINE, unread: (me.notes || []).filter(n => !n.read).length, studio: !!FAL_KEY }); }
+      if (p === '/api/me/email' && req.method === 'PUT') { const e = clean(b.email, 120).toLowerCase(); if (!EMAIL_RE.test(e)) return send(res, 400, { error: 'Enter a valid e-mail.' });
+        if (Object.values(db.users).some(x => x.email === e && x.name !== me.name)) return send(res, 409, { error: 'That e-mail is used by another account.' }); me.email = e; save(); return send(res, 200, { email: e }); }
+      if (p === '/api/me') { await refreshPlan(me); return send(res, 200, { name: me.name, email: me.email || '', left: left(me), daily: DAILY, plan: planOf(me), planUntil: planOf(me) === 'free' ? null : me.planUntil, allowance: PLANS[planOf(me)].songs, per: PLANS[planOf(me)].per, canManage: !!(STRIPE && me.customer), engine: ENGINE, unread: (me.notes || []).filter(n => !n.read).length, studio: !!FAL_KEY }); }
       if (p === '/api/billing/checkout' && req.method === 'POST') { // start a Pro or Premier subscription with Stripe Checkout
         const plan = b.plan === 'premier' ? 'premier' : b.plan === 'pro' ? 'pro' : null; if (!plan) return send(res, 400, { error: 'Pick a plan.' });
         if (!STRIPE) return send(res, 400, { error: 'Paid plans are not switched on yet.' });

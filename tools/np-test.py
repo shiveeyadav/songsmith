@@ -4,7 +4,7 @@ import json,urllib.request,time,random
 U='http://localhost:3968'; ok=lambda c,m: print(('PASS ' if c else 'FAIL ')+m)
 def api(p,b=None,t=''):
     r=urllib.request.Request(U+'/api/'+p,data=json.dumps(b).encode() if b is not None else None,headers={'Content-Type':'application/json','Authorization':'Bearer '+t}); return json.loads(urllib.request.urlopen(r).read())
-t=api('register',{'name':'np'+str(random.randint(100,999)),'password':'secret123'})['token']
+t=api('register',{'name':'np'+str(random.randint(100,999)),'password':'secret123','email':'np'+str(random.randint(1000,99999))+'@x.io'})['token']
 for n in ['One','Two']: api('songs',{'mode':'custom','title':'Song '+n,'style':'pop','lyrics':'[Verse]\nLine one here\nLine two here\nLine three here\n\n[Chorus]\nSing it loud\nSing it proud','versions':1},t)
 for i in range(30):
     ss=api('songs',t=t)['songs']

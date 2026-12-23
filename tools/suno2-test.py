@@ -13,7 +13,7 @@ def ready(tok,n):
         if len([x for x in ss if x['status']=='ready'])>=n: return ss
         time.sleep(1)
     return ss
-r=random.randint(100,999); t1=api('register',{'name':f'sam{r}','password':'secret123'})['token']; t2=api('register',{'name':f'lia{r}','password':'secret123'})['token']
+r=random.randint(100,999); t1=api('register',{'name':f'sam{r}','password':'secret123','email':str(f'sam{r}')+'@x.io'})['token']; t2=api('register',{'name':f'lia{r}','password':'secret123','email':str(f'lia{r}')+'@x.io'})['token']
 api('songs',{'mode':'custom','title':'Ocean Lights','style':'dreamy synthpop, female vocals','lyrics':'[Verse]\nWaves are calling me tonight\n\n[Chorus]\nOcean lights, ocean lights','versions':1},t2)
 api('songs',{'mode':'custom','title':'Dust Road','style':'country rock, harmonica','lyrics':'[Verse]\nDriving down a dusty road\n\n[Chorus]\nTake me home','versions':1},t2)
 ss=ready(t2,2); a,b=[x for x in ss if x['title']=='Ocean Lights'][0],[x for x in ss if x['title']=='Dust Road'][0]

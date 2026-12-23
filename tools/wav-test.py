@@ -7,7 +7,7 @@ def api(p,b=None,t=''):
     r=urllib.request.Request(U+'/api/'+p,data=json.dumps(b).encode() if b is not None else None,headers={'Content-Type':'application/json','Authorization':'Bearer '+t})
     try: return json.loads(urllib.request.urlopen(r).read())
     except urllib.error.HTTPError as e: return {'_status':e.code,**json.loads(e.read())}
-t=api('register',{'name':'wavpro','password':'secret123'})['token']
+t=api('register',{'name':'wavpro','password':'secret123','email':str('wavpro')+'@x.io'})['token']
 co=api('billing/checkout',{'plan':'pro'},t); api('billing/confirm',{'session':'cs_test1'},t)
 sid=api('songs',{'mode':'simple','idea':'wav test','versions':1},t)['songs'][0]['id']
 for i in range(60):
@@ -22,6 +22,6 @@ with sync_playwright() as p:
     pg.click('.dd [data-dd] >> nth=-1'); 
     with pg.expect_download(timeout=30000) as d: pg.click('#wav')
     f=d.value.path(); head=open(f,'rb').read(12); ok(head[:4]==b'RIFF' and head[8:12]==b'WAVE','Pro user gets a real WAV file ('+d.value.suggested_filename+')')
-    t2=api('register',{'name':'wavfree','password':'secret123'})['token']; pg.evaluate(f"localStorage.setItem('ss_token','{t2}')"); pg.goto(U+'/song/'+sid); pg.wait_for_selector('#wav',state='attached'); pg.click('.dd [data-dd] >> nth=-1'); pg.click('#wav'); pg.wait_for_timeout(800)
+    t2=api('register',{'name':'wavfree','password':'secret123','email':str('wavfree')+'@x.io'})['token']; pg.evaluate(f"localStorage.setItem('ss_token','{t2}')"); pg.goto(U+'/song/'+sid); pg.wait_for_selector('#wav',state='attached'); pg.click('.dd [data-dd] >> nth=-1'); pg.click('#wav'); pg.wait_for_timeout(800)
     ok('/plans' in pg.url,'free user is sent to Plans')
     ok(not errs,'no page errors '+str(errs[:2])); br.close()

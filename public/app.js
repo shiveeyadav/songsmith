@@ -523,12 +523,24 @@ async function songPage(id) {
   }
 }
 
+function forgot() {
+  const t = new URLSearchParams(location.search).get('t'), reset = location.pathname === '/reset';
+  $('#view').innerHTML = `<div class="auth card"><h1 style="font-size:32px">${reset ? 'Choose a new password' : 'Forgot your password?'}</h1><p class="lead">${reset ? 'At least 6 characters.' : 'Type your username or the e-mail on your account. We will e-mail you a link.'}</p>
+    <form id="ff">${reset ? '<label for="fp">New password</label><input id="fp" type="password" autocomplete="new-password">' : '<label for="fw">Username or e-mail</label><input id="fw" type="text" autocomplete="username">'}
+    <div class="row"><button class="btn go">${reset ? 'Save new password' : 'Send me a link'}</button><a href="/login" data-nav class="btn">Back</a></div><div class="err" id="ferr"></div><p class="small" id="fok"></p></form></div>`;
+  $('#ff').onsubmit = async e => { e.preventDefault(); $('#ferr').textContent = ''; try {
+    if (reset) { const j = await api('reset', { body: { t, password: $('#fp').value } }); token = j.token; localStorage.setItem('ss_token', token); await loadMe(); toast('New password saved'); go('/'); }
+    else { await api('forgot', { body: { who: $('#fw').value.trim() } }); $('#fok').textContent = 'If that account has an e-mail, a link is on its way. Check your inbox (and spam) in a minute.'; }
+  } catch (er) { $('#ferr').textContent = er.message; } };
+}
 function login(next = '/') {
-  $('#view').innerHTML = `<div class="auth card"><h1 style="font-size:32px">Join Songsmith</h1><p class="lead">Free: ${(window._daily || 10)} songs a day. No email needed.</p>
-    <form id="af"><label for="u">Username</label><input id="u" type="text" autocomplete="username" maxlength="24">
+  $('#view').innerHTML = `<div class="auth card"><h1 style="font-size:32px">Join Songsmith</h1><p class="lead">Free: ${(window._daily || 10)} songs a day.</p>
+    <form id="af"><label for="u">Username <span class="dim small">(or e-mail to log in)</span></label><input id="u" type="text" autocomplete="username" maxlength="120">
     <label for="p">Password</label><input id="p" type="password" autocomplete="current-password">
-    <div class="row"><button class="btn go" id="reg" type="button">Create account</button><button class="btn" id="lin">Log in</button></div><div class="err" id="err"></div></form></div>`;
-  const go2 = async path => { try { const j = await api(path, { body: { name: $('#u').value, password: $('#p').value } }); token = j.token; localStorage.setItem('ss_token', token); await loadMe(); go(next === '/login' ? '/' : next); } catch (e) { $('#err').textContent = e.message; } };
+    <label for="em">E-mail <span class="dim small">(new accounts: only for password resets)</span></label><input id="em" type="email" autocomplete="email">
+    <div class="row"><button class="btn go" id="reg" type="button">Create account</button><button class="btn" id="lin">Log in</button></div><div class="err" id="err"></div>
+    <p class="small" style="margin-top:12px"><a href="/forgot" data-nav>Forgot password?</a></p></form></div>`;
+  const go2 = async path => { try { const j = await api(path, { body: { name: $('#u').value, password: $('#p').value, email: path === 'register' ? $('#em').value.trim() : undefined } }); token = j.token; localStorage.setItem('ss_token', token); await loadMe(); go(next === '/login' ? '/' : next); } catch (e) { $('#err').textContent = e.message; } };
   $('#reg').onclick = () => go2('register'); $('#af').onsubmit = e => { e.preventDefault(); go2('login'); };
 }
 const quota = long => { const per = me.per === 'month' ? 'this month' : 'today'; return long ? `${me.left} of ${me.allowance} songs left ${per}` : `${me.left}/${me.allowance} ${per}`; };
@@ -566,7 +578,8 @@ async function downloadWav(s) {
 async function loadMe() {
   me = null; if (token) try { me = await api('me'); window._daily = me.daily; } catch (_) {}
   badge();
-  $('#who').innerHTML = me ? `<a href="/u/${esc(me.name)}" data-nav>@${esc(me.name)}</a><span class="credits">${quota()}</span><a class="plantag ${me.plan}" href="/plans" data-nav>${me.plan === 'free' ? '⚡ Upgrade' : (me.plan === 'pro' ? 'Pro' : 'Premier') + ' plan'}</a><button id="out">Log out</button>` : `<a class="btn small" href="/login" data-nav>Log in</a>`;
+  $('#who').innerHTML = me ? `<a href="/u/${esc(me.name)}" data-nav>@${esc(me.name)}</a><span class="credits">${quota()}</span><a class="plantag ${me.plan}" href="/plans" data-nav>${me.plan === 'free' ? '⚡ Upgrade' : (me.plan === 'pro' ? 'Pro' : 'Premier') + ' plan'}</a>${me.email ? '' : '<button id="addem" title="So you can reset your password">⚠ Add e-mail</button>'}<button id="out">Log out</button>` : `<a class="btn small" href="/login" data-nav>Log in</a>`;
+  if ($('#addem')) $('#addem').onclick = async () => { const e = prompt('Your e-mail (only used to reset your password):'); if (!e) return; try { await api('me/email', { method: 'PUT', body: { email: e.trim() } }); toast('E-mail saved'); loadMe(); } catch (er) { toast(er.message); } };
   if ($('#out')) $('#out').onclick = async () => { try { await api('logout', { body: {} }); } catch (_) {} token = ''; localStorage.removeItem('ss_token'); loadMe(); go('/'); };
 }
 
@@ -578,7 +591,7 @@ function route() {
   const m = p.match(/^\/song\/([\w-]+)/), u = p.match(/^\/u\/([a-z0-9_]{3,24})/), pl = p.match(/^\/p\/([\w-]+)/);
   if (!p.startsWith('/studio/') && window.studioLeave) studioLeave();
   if (window._hooksStop && p !== '/hooks') { window._hooksStop(); window._hooksStop = null; }
-  Promise.resolve().then(() => p === '/plans' ? plans() : p === '/hooks' ? hooks() : p.startsWith('/studio') ? studio() : m ? songPage(m[1]) : pl ? playlistPage(pl[1]) : u ? profile(u[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/search' ? search() : p === '/notifications' ? notifications() : p === '/login' ? login() : explore()).catch(e => toast(e.message));
+  Promise.resolve().then(() => p === '/plans' ? plans() : p === '/hooks' ? hooks() : p.startsWith('/studio') ? studio() : m ? songPage(m[1]) : pl ? playlistPage(pl[1]) : u ? profile(u[1]) : p === '/create' ? create() : p === '/library' ? library() : p === '/search' ? search() : p === '/notifications' ? notifications() : p === '/login' ? login() : (p === '/forgot' || p === '/reset') ? forgot() : explore()).catch(e => toast(e.message));
   if (me) api('me').then(j => { me = j; const c = document.querySelector('.credits'); if (c) c.textContent = quota(); badge(); }).catch(() => {});
   window.scrollTo(0, 0);
 }

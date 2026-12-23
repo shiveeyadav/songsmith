@@ -6,7 +6,7 @@ def api(path,body=None,tok=''):
     req=urllib.request.Request(U+'/api/'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Content-Type':'application/json','Authorization':'Bearer '+tok})
     try: return json.loads(urllib.request.urlopen(req).read())
     except urllib.error.HTTPError as e: return {'_status':e.code,**json.loads(e.read())}
-r=api('register',{'name':'planuser','password':'secret123'}); tok=r.get('token'); ok(bool(tok),'register '+str(r)[:80])
+r=api('register',{'name':'planuser','password':'secret123','email':str('planuser')+'@x.io'}); tok=r.get('token'); ok(bool(tok),'register '+str(r)[:80])
 me=api('me',tok=tok); ok(me['plan']=='free' and me['left']==2 and me['per']=='day','free quota '+str(me)[:120])
 s=api('songs',{'mode':'simple','idea':'a song about rain'},tok); ok(s.get('left')==0,'two versions used '+str(s)[:100])
 s=api('songs',{'mode':'simple','idea':'again','versions':1},tok); ok(s.get('_status')==429 and 'upgrade' in s['error'],'blocked at limit '+str(s)[:120])
@@ -15,7 +15,7 @@ with sync_playwright() as p:
     br=p.chromium.launch(executable_path='/usr/bin/google-chrome',args=['--no-sandbox'])
     for name,vp in [('desk',{'width':1300,'height':900}),('phone',{'width':390,'height':844})]:
         if name=='phone':
-            tok2=api('register',{'name':'planuser2','password':'secret123'})['token']; t=tok2
+            tok2=api('register',{'name':'planuser2','password':'secret123','email':str('planuser2')+'@x.io'})['token']; t=tok2
         else: t=tok
         ctx=br.new_context(viewport=vp); pg=ctx.new_page(); errs=[]; pg.on('pageerror',lambda e:errs.append(str(e)))
         pg.goto(U+'/'); pg.evaluate(f"localStorage.setItem('ss_token','{t}')"); pg.goto(U+'/plans'); pg.wait_for_selector('.plan')
