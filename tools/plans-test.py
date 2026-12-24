@@ -1,3 +1,4 @@
+# Server: DATA_DIR=/tmp/ssp PORT=3966 DEMO_MUSIC=1 DAILY_SONGS=2 STRIPE_SECRET_KEY=sk_test_x STRIPE_API=http://localhost:4999/ node server.js, plus node tools/stripe-mock.js
 from playwright.sync_api import sync_playwright
 import json,urllib.request
 U='http://localhost:3966'
