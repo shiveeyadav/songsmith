@@ -254,3 +254,4 @@ main{min-width:0}
 .npext{display:flex;justify-content:center}.npext .like{font-size:28px;color:#fff}
 body.noscroll{overflow:hidden}
 @media (max-width:760px){.npmain{grid-template-columns:1fr;grid-template-rows:auto 1fr;gap:16px}.npcov{justify-self:center;width:min(100%,38vh)}.npside{height:auto;min-height:0}.nplyr{max-height:22vh;padding-bottom:20%}.npmeta{text-align:center}}
+.sheet{overflow-y:auto}.sheet:has(#vcan){place-items:start center}.sheetcard #vcan{max-height:58vh;width:auto;max-width:100%;display:block;margin-left:auto;margin-right:auto}

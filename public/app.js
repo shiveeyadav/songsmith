@@ -97,14 +97,17 @@ function toWav(buf) {
 // Lyric video (like Suno's visuals): draws the cover, a pulsing visualiser and the lyrics on a canvas and records it with the song.
 async function lyricVideo(s) {
   if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) return toast('Your browser cannot record video. Try Chrome or Edge.');
-  const m = sheet(`<h3>🎬 Lyric video</h3><p class="tips">Plays the song once in real time while it records (${fmtT(s.duration || 120)}). Keep this tab open.</p>
+  const m = sheet(`<h3>🎬 Lyric video</h3><p class="tips">It plays in real time while it records. Keep this tab open.</p>
     <div class="seg" id="vfmt"><button class="on" data-f="square">Square 1:1</button><button data-f="story">Story 9:16</button></div>
+    <div class="seg" id="vlen" style="margin-top:8px"><button data-l="15">15 s clip</button><button class="on" data-l="30">30 s clip</button><button data-l="0">Whole song</button></div><p class="tips" id="vlnote">The clip starts at the chorus: the part people remember. Best for Reels, Shorts and TikTok.</p>
     <canvas id="vcan" style="width:100%;border-radius:12px;margin-top:10px;background:#000"></canvas><div class="row"><button class="btn go" id="vGo">● Record</button><span id="vst" class="left"></span></div>`);
-  let fmt = 'square'; m.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { fmt = b.dataset.f; m.querySelectorAll('[data-f]').forEach(x => x.classList.toggle('on', x === b)); size(); });
+  let fmt = 'square', clip = 30; m.querySelectorAll('[data-l]').forEach(b => b.onclick = () => { clip = +b.dataset.l; m.querySelectorAll('[data-l]').forEach(x => x.classList.toggle('on', x === b)); $('#vlnote').textContent = clip ? 'The clip starts at the chorus: the part people remember. Best for Reels, Shorts and TikTok.' : 'Plays the whole song once while it records.'; });
+  m.querySelectorAll('[data-f]').forEach(b => b.onclick = () => { fmt = b.dataset.f; m.querySelectorAll('[data-f]').forEach(x => x.classList.toggle('on', x === b)); size(); });
   const cv = $('#vcan'), g = cv.getContext('2d'); const size = () => { cv.width = 720; cv.height = fmt === 'story' ? 1280 : 720; draw(0, 0); };
   const img = new Image(); img.crossOrigin = 'anonymous'; if (s.cover) img.src = s.cover;
   const lines = s.instrumental ? [] : String(s.lyrics || '').split('\n').map(x => x.trim()).filter(x => x && !/^\[.*\]$/.test(x));
   const a = new Audio('/audio/' + s.id + '.mp3'); a.crossOrigin = 'anonymous';
+  const allL = String(s.lyrics || '').split('\n').map(x => x.trim()).filter(Boolean), ci = allL.findIndex(x => /^\[\s*chorus/i.test(x)), chorusAt = d => ci > 0 && allL.length ? Math.max(0, Math.min(d - 16, d * (0.06 + 0.88 * (ci / allL.length)) - 1)) : Math.min(d * 0.25, Math.max(0, d - 31));
   let ac, an, fq;
   function draw(t, dur) {
     const W = cv.width, H = cv.height; g.fillStyle = '#120a19'; g.fillRect(0, 0, W, H);
@@ -132,8 +135,10 @@ async function lyricVideo(s) {
       rec.ondataavailable = e => e.data.size && parts.push(e.data);
       rec.onstop = () => { const blob = new Blob(parts, { type: rec.mimeType || 'video/webm' }), u = URL.createObjectURL(blob), ext = /mp4/.test(blob.type) ? 'mp4' : 'webm';
         $('#vst').innerHTML = `<a class="btn small go" href="${u}" download="${(s.title || 'song').replace(/[^\w\- ]/g, '')}.${ext}">⬇ Download video</a>`; $('#vGo').disabled = false; $('#vGo').textContent = '● Record again'; ac.close(); an = null; };
-      let raf; const loop = () => { draw(a.currentTime, a.duration); $('#vst').firstChild && !$('#vst').querySelector('a') && ($('#vst').textContent = `Recording… ${fmtT(a.currentTime)} / ${fmtT(a.duration)}`); raf = requestAnimationFrame(loop); };
-      a.onended = () => { cancelAnimationFrame(raf); rec.stop(); };
+      let raf; const loop = () => { draw(a.currentTime, a.duration); $('#vst').firstChild && !$('#vst').querySelector('a') && ($('#vst').textContent = clip ? `Recording… ${Math.max(0, Math.round(clip - (stopAt - a.currentTime)))} / ${clip} s` : `Recording… ${fmtT(a.currentTime)} / ${fmtT(a.duration)}`); raf = requestAnimationFrame(loop); };
+      let stopAt = Infinity; a.onended = () => { cancelAnimationFrame(raf); if (rec.state !== 'inactive') rec.stop(); };
+      a.ontimeupdate = () => { if (a.currentTime >= stopAt) { a.pause(); cancelAnimationFrame(raf); if (rec.state !== 'inactive') rec.stop(); } };
+      if (clip) { await new Promise(r => { if (a.readyState >= 1) r(); else a.onloadedmetadata = r; }); const st = chorusAt(a.duration || s.duration || 120); a.currentTime = st; stopAt = Math.min((a.duration || 1e9), st + clip); }
       if (!$('#audio').paused) $('#audio').pause();
       rec.start(500); await a.play(); loop();
       m.onclick = e => { if (e.target === m) { a.pause(); try { rec.stop(); } catch (_) {} m.hidden = true; } };
