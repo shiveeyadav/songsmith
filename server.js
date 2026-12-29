@@ -207,7 +207,7 @@ Object.values(db.songs).forEach(s => { if (s.status === 'making' || s.status ===
 setTimeout(pump, 1000);
 
 // ---------- http ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon' };
+const MIME = { '.xml': 'application/xml; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon' };
 const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
 const userOf = req => { const t = (req.headers.authorization || '').replace(/^Bearer /, ''); const u = db.sessions[t]; return u && db.users[u] ? db.users[u] : null; };
 db.comments = db.comments || []; db.playlists = db.playlists || {}; db.projects = db.projects || {};
